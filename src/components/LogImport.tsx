@@ -14,6 +14,7 @@ import {
   UserSearch,
   Ban,
   ShieldCheck,
+  ExternalLink,
 } from 'lucide-react';
 import {
   DuplicateStatus,
@@ -27,7 +28,7 @@ import {
   classifyDuplicate,
 } from '../utils/importDedupe';
 
-type ImportMode = 'auto' | 'json' | 'text';
+type ImportMode = 'text' | 'auto' | 'json';
 
 interface ParsedGame {
   key: string;
@@ -38,7 +39,8 @@ interface ParsedGame {
   rule: Rule;
   room: Room;
   startDan: Dan;
-  ratingBefore: number;
+  startPoint?: number;
+  ratingBefore?: number;
   ratingAfter: number;
   ratingUnknown: boolean;
   status: DuplicateStatus;
@@ -57,6 +59,7 @@ interface SyncApiResponse {
     score?: number;
     rating?: number;
     startDan?: string;
+    startPoint?: number;
   }>;
   addedCount: number;
   fetchedFiles: number;
@@ -68,6 +71,7 @@ interface SyncApiResponse {
 
 const PLAYER_STORAGE_KEY = 'tenhou_sync_player';
 const FUZZY_WINDOW_STORAGE_KEY = 'tenhou_import_fuzzy_minutes';
+const NODOCCHI_URL = 'https://nodocchi.moe/tenhoulog';
 
 const KANJI_DAN_MAP: Record<string, Dan> = {
   '四段': '4段',
@@ -102,14 +106,15 @@ function formatMatchNote(match: CandidateMatchInfo | null, status: DuplicateStat
     if (status === 'exact') return '同一バッチ/完全一致';
     return '';
   }
-  const timePart = match.existingDate.slice(5); // MM-DD HH:mm
+  const timePart = match.existingDate.slice(5);
   if (match.diffMinutes === 0) return `既存 ${timePart}（一致）`;
   const sign = match.diffMinutes > 0 ? '+' : '';
   return `既存 ${timePart}（${sign}${match.diffMinutes}分）`;
 }
 
 export default function LogImport() {
-  const [mode, setMode] = useState<ImportMode>('auto');
+  // GitHub Pagesでも単体＆初期設定不要で使える「のどっち貼り付け」を既定にする
+  const [mode, setMode] = useState<ImportMode>('text');
   const [playerName, setPlayerName] = useState(() => localStorage.getItem(PLAYER_STORAGE_KEY) || '');
   const [fuzzyMinutes, setFuzzyMinutes] = useState<number>(() => {
     const saved = Number(localStorage.getItem(FUZZY_WINDOW_STORAGE_KEY));
@@ -209,6 +214,10 @@ export default function LogImport() {
         typeof g.startDan === 'string' && KANJI_DAN_MAP[g.startDan]
           ? KANJI_DAN_MAP[g.startDan]
           : latestDan;
+      const startPoint =
+        typeof g.startPoint === 'number' && Number.isFinite(g.startPoint)
+          ? g.startPoint
+          : undefined;
 
       tempParsed.push({
         key: `${logId || dateKey}-${index}`,
@@ -219,7 +228,8 @@ export default function LogImport() {
         rule: ruleVal,
         room: roomVal,
         startDan,
-        ratingBefore: Math.round(ratingBefore * 10) / 10,
+        startPoint,
+        ratingBefore: hasExplicitRating ? Math.round(ratingBefore * 10) / 10 : undefined,
         ratingAfter: Math.round(ratingAfter * 10) / 10,
         ratingUnknown: !hasExplicitRating,
         status,
@@ -231,7 +241,7 @@ export default function LogImport() {
     return { tempParsed, skippedInvalid };
   };
 
-  // チェック変更時に仮R（ratingUnknown）を連続再計算
+  // チェック変更時にR不明行のみ仮Rを連続再計算（ログにRがある行は絶対上書きしない）
   const recalcDraftRatings = (list: ParsedGame[], baseRating: number): ParsedGame[] => {
     const deltas = settings?.ratingDeltas || { 1: 6, 2: 2, 3: -2, 4: -6 };
     let running = baseRating;
@@ -241,10 +251,9 @@ export default function LogImport() {
         return g;
       }
       const deltaR = deltas[g.rank] ?? 0;
-      const ratingBefore = Math.round(running * 10) / 10;
       const ratingAfter = Math.round((running + deltaR) * 10) / 10;
       if (g.selected) running = ratingAfter;
-      return { ...g, ratingBefore, ratingAfter };
+      return { ...g, ratingAfter };
     });
   };
 
@@ -256,7 +265,6 @@ export default function LogImport() {
     });
   };
 
-  // 名前を入力して差分取得（重複・手入力ズレを確認できるプレビューへ）
   const handleAutoSync = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = playerName.trim();
@@ -281,7 +289,7 @@ export default function LogImport() {
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
         throw new Error(
-          'ローカル同期APIに接続できませんでした。「npm run dev」で起動中の画面から実行するか、「JSONファイル」タブをご利用ください。'
+          'ローカル同期APIに接続できませんでした。「npm run dev」環境から実行するか、「テキスト貼り付け（のどっち）」をご利用ください。'
         );
       }
 
@@ -381,6 +389,7 @@ export default function LogImport() {
     if (file) await handleFileChange(file);
   };
 
+  // のどっちテキスト解析（ログ内の開始段位・開始Pt・対局前Rをそのまま保持し、初期設定を無視する）
   const handleParseText = async () => {
     setErrorMsg('');
     setSuccessMsg('');
@@ -393,17 +402,26 @@ export default function LogImport() {
     }
 
     const { existingIndex, skippedKeys, latestRating, deltas } = await getExistingContext();
-    const seenBatchLogIds = new Set<string>();
-    const seenBatchDates = new Set<string>();
     const singleLineText = logText
       .replace(/[\r\n\t]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     const preparedText = singleLineText.replace(/(\d+位)/g, '\n$1');
     const rawBlocks = preparedText.split('\n');
-    const tempParsed: ParsedGame[] = [];
+
+    interface RawTextGame {
+      dateKey: string;
+      rank: Rank;
+      room: Room;
+      rule: Rule;
+      startDan: Dan;
+      startPoint: number;
+      ratingBefore?: number;
+      index: number;
+    }
+
+    const extracted: RawTextGame[] = [];
     let failCount = 0;
-    let runningRating = latestRating;
 
     rawBlocks.forEach((block, index) => {
       const trimmedBlock = block.trim();
@@ -420,6 +438,7 @@ export default function LogImport() {
       const roomChar = match[4];
       const ruleChar = match[5];
       const danRaw = match[6];
+      const startPointRaw = match[7];
       const ratingBeforeRaw = match[9];
 
       let room: Room | null = null;
@@ -432,8 +451,29 @@ export default function LogImport() {
 
       const rule: Rule = ruleChar === '東' ? '東風' : '東南';
       const startDan: Dan = KANJI_DAN_MAP[danRaw] || '4段';
+      const startPoint = Number(startPointRaw);
+      const ratingBefore = ratingBeforeRaw !== undefined ? Number(ratingBeforeRaw) : undefined;
       const dateKey = normalizeDateKey(dateRaw);
-      const candidate = { date: dateKey, room, rule, rank };
+
+      extracted.push({ dateKey, rank, room, rule, startDan, startPoint, ratingBefore, index });
+    });
+
+    if (extracted.length === 0) {
+      setErrorMsg('天鳳（のどっち）の対局ログを正しく読み込めませんでした。');
+      setParsedGames([]);
+      return;
+    }
+
+    // のどっちは降順でコピーされることが多いため、時系列昇順に揃えてから重複・仮Rを計算
+    extracted.sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+
+    const seenBatchLogIds = new Set<string>();
+    const seenBatchDates = new Set<string>();
+    const tempParsed: ParsedGame[] = [];
+    let runningRating = latestRating;
+
+    extracted.forEach((item) => {
+      const candidate = { date: item.dateKey, room: item.room, rule: item.rule, rank: item.rank };
       const { status, match: dupMatch } = classifyDuplicate(
         candidate,
         existingIndex,
@@ -442,25 +482,28 @@ export default function LogImport() {
         seenBatchDates,
         fuzzyMinutes
       );
-      seenBatchDates.add(dateKey);
+      seenBatchDates.add(item.dateKey);
 
-      const ratingUnknown = ratingBeforeRaw === undefined;
-      const deltaR = deltas[rank] ?? 0;
-      const ratingBefore = ratingUnknown ? runningRating : Number(ratingBeforeRaw);
-      const ratingAfter = Math.round((ratingBefore + deltaR) * 10) / 10;
+      const ratingUnknown = item.ratingBefore === undefined;
+      const deltaR = deltas[item.rank] ?? 0;
+      const baseR = ratingUnknown ? runningRating : (item.ratingBefore as number);
+      const ratingAfter = Math.round((baseR + deltaR) * 10) / 10;
       const selected = status === 'new';
 
-      if (selected) runningRating = ratingAfter;
+      if (selected || !ratingUnknown) {
+        runningRating = ratingAfter;
+      }
 
       tempParsed.push({
-        key: `${dateKey}-${index}`,
+        key: `${item.dateKey}-${item.index}`,
         skipKey: makeSkipKey(candidate),
-        date: dateKey.replace(' ', 'T'),
-        rank,
-        rule,
-        room,
-        startDan,
-        ratingBefore,
+        date: item.dateKey.replace(' ', 'T'),
+        rank: item.rank,
+        rule: item.rule,
+        room: item.room,
+        startDan: item.startDan,
+        startPoint: item.startPoint,
+        ratingBefore: item.ratingBefore,
         ratingAfter,
         ratingUnknown,
         status,
@@ -469,18 +512,12 @@ export default function LogImport() {
       });
     });
 
-    if (tempParsed.length === 0) {
-      setErrorMsg('天鳳の対局ログを正しく読み込めませんでした。');
-      setParsedGames([]);
-    } else {
-      setParsedGames(tempParsed);
-      if (failCount > 0) {
-        setErrorMsg(`${failCount} 行は解析不可または未対応の卓（一般・上級）のためスキップされました。`);
-      }
+    setParsedGames(tempParsed);
+    if (failCount > 0) {
+      setErrorMsg(`${failCount} 行は解析不可または未対応の卓（一般・上級）のためスキップされました。`);
     }
   };
 
-  // チェックした分だけ登録し、未チェック分はすべて恒久スキップ記録に保存
   const handleImportSelected = async () => {
     const toImport = parsedGames.filter((g) => g.selected);
     const toSkip = parsedGames.filter((g) => !g.selected);
@@ -502,6 +539,8 @@ export default function LogImport() {
             startDan: game.startDan,
             rating: game.ratingAfter,
             finalScore: 0,
+            ...(game.startPoint !== undefined ? { startPoint: game.startPoint } : {}),
+            ...(game.ratingBefore !== undefined ? { ratingBefore: game.ratingBefore } : {}),
             ...(game.logId ? { logId: game.logId } : {}),
           }))
         );
@@ -559,9 +598,20 @@ export default function LogImport() {
 
   return (
     <div className="space-y-4">
-      {/* モード切替 + 手入力ゆらぎ許容設定 */}
+      {/* モード切替 + 重複許容設定 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex flex-wrap bg-slate-200/80 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-300/60 dark:border-slate-700/60">
+          <button
+            type="button"
+            onClick={() => switchMode('text')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              mode === 'text'
+                ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            <Clipboard size={14} /> のどっち貼付（おすすめ）
+          </button>
           <button
             type="button"
             onClick={() => switchMode('auto')}
@@ -584,17 +634,6 @@ export default function LogImport() {
           >
             <FileJson size={14} /> JSONファイル
           </button>
-          <button
-            type="button"
-            onClick={() => switchMode('text')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-              mode === 'text'
-                ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-            }`}
-          >
-            <Clipboard size={14} /> テキスト貼り付け
-          </button>
         </div>
 
         <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
@@ -614,7 +653,46 @@ export default function LogImport() {
         </div>
       </div>
 
-      {/* ① 名前入力差分取得 */}
+      {/* ① テキスト貼り付け（のどっち・初期設定不要） */}
+      {mode === 'text' && (
+        <div className="space-y-3">
+          <div className="p-3 bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/80 dark:border-indigo-500/25 rounded-xl text-xs text-indigo-800 dark:text-indigo-200 space-y-1">
+            <div className="flex flex-wrap items-center gap-2 font-extrabold">
+              <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px]">初期設定不要</span>
+              <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px]">GitHub Pages 単体OK</span>
+              <span>最も手軽でおすすめの取り込み方法です</span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-indigo-700/90 dark:text-indigo-300/90">
+              <a
+                href={NODOCCHI_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-0.5 underline underline-offset-2 font-bold"
+              >
+                のどっち（nodocchi.moe/tenhoulog）
+                <ExternalLink size={11} />
+              </a>
+              で自分の天鳳IDを検索し、対局一覧の行をコピー＆ペーストしてください。ログ内の<strong>段位・開始Pt・対局前Rをそのまま使用して初期設定を無視</strong>するため、何もない状態から貼っても実際の値と一致します（その後に手入力した分は、最新値から自動計算で続きます）。
+            </p>
+          </div>
+          <textarea
+            value={logText}
+            onChange={(e) => setLogText(e.target.value)}
+            placeholder={`【のどっち貼り付け例】\n4位 13分 2026-05-27 18:13 四特東喰赤速 五段510pt-70pt R1908 PlayerA(+48.7)...`}
+            rows={4}
+            className="glass-input w-full font-mono text-xs leading-relaxed resize-y min-h-[110px]"
+          />
+          <button
+            type="button"
+            onClick={handleParseText}
+            className="w-full py-2.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white transition-all flex items-center justify-center gap-1.5"
+          >
+            <Clipboard size={14} /> ログを解析してプレビューを表示
+          </button>
+        </div>
+      )}
+
+      {/* ② 名前入力差分取得 */}
       {mode === 'auto' && (
         <div className="space-y-3">
           <form onSubmit={handleAutoSync} className="flex flex-col sm:flex-row gap-2">
@@ -643,13 +721,13 @@ export default function LogImport() {
           <div className="p-2.5 bg-slate-100/80 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 rounded-xl text-[11px] text-slate-600 dark:text-slate-400 flex items-start gap-1.5">
             <Info size={13} className="text-indigo-500 dark:text-indigo-400 shrink-0 mt-0.5" />
             <span>
-              手入力の日時ズレ（同じ卓・ルール・順位で <strong>±{fuzzyMinutes}分以内</strong>）を自動検出して<strong>重複候補</strong>として初期OFFにします。チェックを外して登録・スキップした対局は恒久的にスキップされます。
+              ローカル開発サーバー（<code className="font-mono">npm run dev</code>）専用機能です。鳳凰卓の公開ログ（<code className="font-mono">scc</code>）から低負荷取得します。手入力の日時ズレ（<strong>±{fuzzyMinutes}分以内</strong>）は重複候補として初期OFFになります。
             </span>
           </div>
         </div>
       )}
 
-      {/* ② JSONモード */}
+      {/* ③ JSONモード */}
       {mode === 'json' && (
         <div
           onDragOver={(e) => {
@@ -670,10 +748,11 @@ export default function LogImport() {
             {sourceName ? `選択中: ${sourceName}` : 'exports/tenhou-games.json をドロップ、またはクリックして選択'}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            手元PC（リポジトリ＋Node.js）で{' '}
             <code className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-[11px] font-mono">
               npm run fetch:tenhou -- --player あなたのID
             </code>{' '}
-            で出力されたファイルを読み込みます
+            を実行して出力されたファイルを読み込みます（Node.js環境がない場合は「のどっち貼付」をご利用ください）
           </p>
           <input
             ref={fileInputRef}
@@ -682,26 +761,6 @@ export default function LogImport() {
             className="hidden"
             onChange={(e) => handleFileChange(e.target.files?.[0])}
           />
-        </div>
-      )}
-
-      {/* ③ テキストモード */}
-      {mode === 'text' && (
-        <div className="space-y-3">
-          <textarea
-            value={logText}
-            onChange={(e) => setLogText(e.target.value)}
-            placeholder={`【貼り付けログの例】\n4位 13分 2026-05-27 18:13 四特東喰赤速 五段510pt-70pt R1908 PlayerA(+48.7)...`}
-            rows={4}
-            className="glass-input w-full font-mono text-xs leading-relaxed resize-y min-h-[110px]"
-          />
-          <button
-            type="button"
-            onClick={handleParseText}
-            className="w-full py-2.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white transition-all flex items-center justify-center gap-1.5"
-          >
-            <Clipboard size={14} /> ログを解析してプレビューを表示
-          </button>
         </div>
       )}
 
@@ -768,6 +827,7 @@ export default function LogImport() {
                   <th className="px-3 py-2">日時</th>
                   <th className="px-3 py-2 text-center">卓</th>
                   <th className="px-3 py-2 text-center">順位</th>
+                  <th className="px-3 py-2 text-center">開始段位/Pt</th>
                   <th className="px-3 py-2 text-right">仮R</th>
                   <th className="px-3 py-2">照合メモ</th>
                 </tr>
@@ -829,6 +889,15 @@ export default function LogImport() {
                           {game.rank}
                         </span>
                       </td>
+                      <td className="px-3 py-2 text-center text-slate-700 dark:text-slate-200">
+                        {game.startPoint !== undefined ? (
+                          <span className="font-semibold text-indigo-600 dark:text-indigo-300">
+                            {game.startDan} {game.startPoint}pt
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 text-[10px]">自動計算</span>
+                        )}
+                      </td>
                       <td className="px-3 py-2 text-right font-bold text-purple-600 dark:text-purple-400">
                         R{game.ratingAfter.toFixed(1)}
                         {game.ratingUnknown && (
@@ -847,7 +916,6 @@ export default function LogImport() {
         </div>
       )}
 
-      {/* スキップ履歴ステータス */}
       {skippedCount > 0 && (
         <div className="flex items-center justify-end gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1">
           <span className="tabular-nums">恒久スキップ記録: {skippedCount}件</span>

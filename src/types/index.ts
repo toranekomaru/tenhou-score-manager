@@ -15,6 +15,8 @@ export type GameRecord = {
   rule: Rule;
   room: Room;
   startDan: Dan; // その対局のゲーム開始時の段位と認識するが処理で上書きされる
+  startPoint?: number; // ログ由来: その対局開始時のポイント（設定時は初期設定を無視）
+  ratingBefore?: number; // ログ由来: その対局前のレーティング
   rating: number; 
   logId?: string; // 公開ログの対局ID（重複判定用）
   aiEvaluation?: AiEvaluation; // AIによる対局評価

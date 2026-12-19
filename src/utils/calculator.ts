@@ -103,19 +103,30 @@ export function calculateHistory(records: GameRecord[], initialDan: Dan, initial
   let currentPoint = initialPoint;
 
   return records.map((record, index) => {
-    // currentDanでptテーブルが未定義の場合（例: 鳳凰卓に4〜6段で参加）、
-    // ログからインポートした record.startDan をフォールバックとして使う
-    const effectiveDan: Dan = (rankPointTable[record.room]?.[record.rule]?.[currentDan] ? currentDan : record.startDan) ?? currentDan;
-    const delta = calculateDanPoint(record.room, record.rule, effectiveDan, record.rank);
-    const result = applyDanProgress(effectiveDan, currentPoint, delta);
+    // ログ貼り付け由来（startPoint保持）の場合は初期設定や前局繰越を無視し、ログ自体の段位・Ptを起点とする
+    const hasLogStartPoint = record.startPoint !== undefined && Number.isFinite(record.startPoint);
+    const baseDan: Dan = hasLogStartPoint ? record.startDan : currentDan;
+    const basePoint: number = hasLogStartPoint ? (record.startPoint as number) : currentPoint;
 
-    const prevRating = index > 0 ? records[index - 1].rating : initialRating;
+    // 選択段位でptテーブルが未定義の場合（例: 鳳凰卓に4〜6段で参加）、record.startDanをフォールバック
+    const effectiveDan: Dan = (rankPointTable[record.room]?.[record.rule]?.[baseDan] ? baseDan : record.startDan) ?? baseDan;
+    const delta = calculateDanPoint(record.room, record.rule, effectiveDan, record.rank);
+    const result = applyDanProgress(effectiveDan, basePoint, delta);
+
+    // 対局前R: 先頭対局にログ由来のratingBeforeがあれば初期設定を無視して使用し、2戦目以降は前局Rと連続させる
+    const prevRating =
+      index > 0
+        ? records[index - 1].rating
+        : (record.ratingBefore !== undefined && Number.isFinite(record.ratingBefore)
+            ? record.ratingBefore
+            : initialRating);
     const ratingDelta = record.rating - prevRating;
 
     const mappedRecord = {
       ...record,
       gameIndex: index + 1,
-      startDan: effectiveDan, // フォールバック適用後の開始時段位
+      startDan: effectiveDan,
+      ...(hasLogStartPoint ? { startPoint: basePoint } : {}),
       delta,
       danAfter: result.dan,
       pointAfter: result.point,

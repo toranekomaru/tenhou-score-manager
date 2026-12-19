@@ -197,11 +197,20 @@ export function buildCandlesticks(
   }
 
   // 各対局終了時点の値と開始前の初期値を構築
+  // 先頭対局がログ由来（startPoint/ratingBefore保持）なら初期設定を無視してログの開始値を始値にする
+  const firstRec = filtered[0];
   let initialValue = 0;
   if (effectiveMetric === 'rating') {
-    initialValue = isFiltered ? 0 : initialRating;
+    initialValue = isFiltered
+      ? 0
+      : firstRec.ratingBefore !== undefined && Number.isFinite(firstRec.ratingBefore)
+      ? firstRec.ratingBefore
+      : initialRating;
   } else if (effectiveMetric === 'point') {
-    initialValue = initialPoint;
+    initialValue =
+      firstRec.startPoint !== undefined && Number.isFinite(firstRec.startPoint)
+        ? firstRec.startPoint
+        : initialPoint;
   } else {
     initialValue = 0;
   }
@@ -284,7 +293,13 @@ export function buildCandlesticks(
   for (const bucket of buckets) {
     const firstPos = bucket.indices[0];
     const lastPos = bucket.indices[bucket.indices.length - 1];
-    const open = firstPos === 0 ? initialValue : valuesAfter[firstPos - 1];
+    const firstBucketRec = filtered[firstPos];
+    const open =
+      firstPos === 0
+        ? initialValue
+        : !isFiltered && effectiveMetric === 'point' && firstBucketRec.startPoint !== undefined && Number.isFinite(firstBucketRec.startPoint)
+        ? firstBucketRec.startPoint
+        : valuesAfter[firstPos - 1];
     const close = valuesAfter[lastPos];
     let high = open;
     let low = open;
@@ -301,7 +316,7 @@ export function buildCandlesticks(
 
     const openDan: Dan =
       firstPos === 0
-        ? initialDan
+        ? (filtered[0].startPoint !== undefined ? filtered[0].startDan : initialDan)
         : (filtered[firstPos - 1].danAfter ?? filtered[firstPos].startDan ?? initialDan);
     const closeDan: Dan =
       filtered[lastPos].danAfter ?? filtered[lastPos].startDan ?? openDan;

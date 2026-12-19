@@ -11,6 +11,7 @@ import {
   Trophy,
   CalendarRange,
   CandlestickChart as CandlestickChartIcon,
+  HelpCircle,
 } from 'lucide-react';
 import { db, initializeSettings } from './db/db';
 import { calculateHistory } from './utils/calculator';
@@ -24,16 +25,18 @@ import StatsByCondition from './components/StatsByCondition';
 import StatsByDayOfWeek from './components/StatsByDayOfWeek';
 import SettingsPanel from './components/Settings';
 import RecordsRoom from './components/RecordsRoom';
+import HelpGuide from './components/HelpGuide';
 
-type Tab = 'list' | 'stats' | 'candlestick' | 'dayofweek' | 'records' | 'settings';
+type Tab = 'list' | 'stats' | 'candlestick' | 'dayofweek' | 'records' | 'settings' | 'help';
 
-const NAV_ITEMS: { id: Tab; icon: React.ReactNode; label: string }[] = [
-  { id: 'list', icon: <List size={16} />, label: '対局履歴' },
-  { id: 'stats', icon: <BarChart3 size={16} />, label: '基本集計' },
-  { id: 'candlestick', icon: <CandlestickChartIcon size={16} />, label: 'ロウソク足' },
-  { id: 'dayofweek', icon: <CalendarRange size={16} />, label: '曜日別集計' },
-  { id: 'records', icon: <Trophy size={16} />, label: '記録室' },
-  { id: 'settings', icon: <Settings size={16} />, label: '初期設定' },
+const NAV_ITEMS: { id: Tab; icon: React.ReactNode; label: string; shortLabel: string }[] = [
+  { id: 'list', icon: <List size={16} />, label: '対局履歴', shortLabel: '履歴' },
+  { id: 'stats', icon: <BarChart3 size={16} />, label: '基本集計', shortLabel: '集計' },
+  { id: 'candlestick', icon: <CandlestickChartIcon size={16} />, label: 'ロウソク足', shortLabel: 'チャート' },
+  { id: 'dayofweek', icon: <CalendarRange size={16} />, label: '曜日別集計', shortLabel: '曜日' },
+  { id: 'records', icon: <Trophy size={16} />, label: '記録室', shortLabel: '記録' },
+  { id: 'settings', icon: <Settings size={16} />, label: '初期設定', shortLabel: '設定' },
+  { id: 'help', icon: <HelpCircle size={16} />, label: '使い方', shortLabel: 'ガイド' },
 ];
 
 function App() {
@@ -245,17 +248,25 @@ function App() {
                 <User size={18} className="text-indigo-500 dark:text-indigo-400" /> 初期設定
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mb-5 leading-relaxed">
-                ここで設定した値が、すべての履歴計算の起点となります。段位グラフやロウソク足チャートの起点を変更したい場合などに再設定してください。
+                手入力のみで始める場合の起点となる値です。「のどっち」のログを貼り付けて取り込む場合は、ログ内の段位・Pt・Rが優先され初期設定は無視されるため、設定不要です。
               </p>
               <SettingsPanel settings={settings} />
             </div>
+          </div>
+        )}
+        {activeTab === 'help' && (
+          <div className="glass-panel p-4 md:p-6">
+            <h2 className="text-base font-extrabold mb-4 flex items-center gap-2 text-slate-800 dark:text-slate-100 border-b border-slate-200 dark:border-slate-800 pb-3">
+              <HelpCircle size={18} className="text-indigo-500 dark:text-indigo-400" /> 操作・機能ガイド
+            </h2>
+            <HelpGuide />
           </div>
         )}
       </main>
 
       {/* ===== ⑤ モバイル用ボトムナビゲーション ===== */}
       <div className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl border-t border-slate-200 dark:border-slate-800">
-        <nav className="grid grid-cols-6 gap-0.5 px-1.5 py-2">
+        <nav className="grid grid-cols-7 gap-0.5 px-1 py-2">
           {NAV_ITEMS.map((item) => (
             <button
               key={item.id}
@@ -268,7 +279,7 @@ function App() {
             >
               <div className="mb-0.5">{item.icon}</div>
               <span className="text-[9.5px] font-bold leading-tight truncate max-w-full px-0.5">
-                {item.label}
+                {item.shortLabel}
               </span>
             </button>
           ))}
