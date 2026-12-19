@@ -16,6 +16,7 @@ export type GameRecord = {
   room: Room;
   startDan: Dan; // その対局のゲーム開始時の段位と認識するが処理で上書きされる
   rating: number; 
+  logId?: string; // 公開ログの対局ID（重複判定用）
   aiEvaluation?: AiEvaluation; // AIによる対局評価
   aiScore?: number; // AIによる100点満点の評価
   memo?: string; // メモ

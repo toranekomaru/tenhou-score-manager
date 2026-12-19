@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { GameRecord } from '../types';
+import { GameRecord, Room } from '../types';
 import { 
   Trophy, TrendingUp, TrendingDown, Award, Sparkles, Frown, Gamepad2, Calendar,
   Flame, ShieldCheck, Skull, Hourglass, Star, ChevronUp, ChevronDown, Zap
@@ -97,105 +97,120 @@ const formatDateTime = (dateStr: string): string => {
   return `${M}月${D}日 ${HH}:${mm}`;
 };
 
+
+function computeConsecutiveAndMilestones(targetRecords: GameRecord[]) {
+  const wins = createTracker();
+  const rentai = createTracker();
+  const avoidLast = createTracker();
+  const consecutiveLasts = createTracker();
+  const gyakuRentai = createTracker();
+  const noTop = createTracker();
+
+  let maxRating: number | null = null;
+  let maxRatingDate = '';
+  let minRating: number | null = null;
+  let minRatingDate = '';
+  let maxDanScore: number | null = null;
+  let maxDanLabel = '';
+  let maxDanDate = '';
+  let minDanScore: number | null = null;
+  let minDanLabel = '';
+  let minDanDate = '';
+
+  for (let i = 0; i < targetRecords.length; i++) {
+    const r = targetRecords[i];
+    const rank = r.rank;
+    const date = r.date;
+
+    updateTracker(wins, rank === 1, date);
+    updateTracker(rentai, rank === 1 || rank === 2, date);
+    updateTracker(avoidLast, rank !== 4, date);
+    updateTracker(consecutiveLasts, rank === 4, date);
+    updateTracker(gyakuRentai, rank === 3 || rank === 4, date);
+    updateTracker(noTop, rank !== 1, date);
+
+    const rating = r.ratingAfter ?? r.rating;
+    if (rating !== undefined) {
+      if (maxRating === null || rating > maxRating) {
+        maxRating = rating;
+        maxRatingDate = r.date;
+      }
+      if (minRating === null || rating < minRating) {
+        minRating = rating;
+        minRatingDate = r.date;
+      }
+    }
+
+    if (r.danAfter && r.pointAfter !== undefined) {
+      const score = danToScore(r.danAfter, r.pointAfter);
+      const label = `${r.danAfter} ${r.pointAfter}pt`;
+      if (maxDanScore === null || score > maxDanScore) {
+        maxDanScore = score;
+        maxDanLabel = label;
+        maxDanDate = r.date;
+      }
+      if (minDanScore === null || score < minDanScore) {
+        minDanScore = score;
+        minDanLabel = label;
+        minDanDate = r.date;
+      }
+    }
+  }
+
+  return {
+    consecutive: { wins, rentai, avoidLast, consecutiveLasts, gyakuRentai, noTop },
+    milestones: {
+      maxRating,
+      maxRatingDate,
+      minRating,
+      minRatingDate,
+      maxDanLabel,
+      maxDanDate,
+      minDanLabel,
+      minDanDate,
+    },
+  };
+}
+
+const ROOM_META: { room: Room; title: string; accent: string; activeBorder: string; badgeBg: string }[] = [
+  {
+    room: '鳳凰卓',
+    title: '鳳凰卓',
+    accent: 'text-purple-600 dark:text-purple-400',
+    activeBorder: 'border-purple-500 bg-purple-50/60 dark:bg-purple-500/10 shadow-sm',
+    badgeBg: 'bg-purple-500/15 text-purple-700 dark:text-purple-300',
+  },
+  {
+    room: '特上卓',
+    title: '特上卓',
+    accent: 'text-teal-600 dark:text-teal-400',
+    activeBorder: 'border-teal-500 bg-teal-50/60 dark:bg-teal-500/10 shadow-sm',
+    badgeBg: 'bg-teal-500/15 text-teal-700 dark:text-teal-300',
+  },
+];
+
 const RecordsRoom = React.memo(function RecordsRoom({ records }: Props) {
+  const [selectedRoom, setSelectedRoom] = useState<Room>('鳳凰卓');
   const [timeUnit, setTimeUnit] = useState<'day' | 'week' | 'month'>('day');
 
-  // 1. 各種連続記録の算出
-  const consecutiveStats = useMemo(() => {
-    const wins = createTracker();
-    const rentai = createTracker();
-    const avoidLast = createTracker();
-    const consecutiveLasts = createTracker();
-    const gyakuRentai = createTracker();
-    const noTop = createTracker();
+  // 鳳凰卓・特上卓の2つに完全分離して計算
+  const phoenixRecords = useMemo(() => records.filter((r) => r.room === '鳳凰卓'), [records]);
+  const upperRecords = useMemo(() => records.filter((r) => r.room === '特上卓'), [records]);
 
-    // recordsは古い順（時系列昇順）
-    records.forEach(r => {
-      const rank = r.rank;
-      const date = r.date;
+  const phoenixStats = useMemo(() => computeConsecutiveAndMilestones(phoenixRecords), [phoenixRecords]);
+  const upperStats = useMemo(() => computeConsecutiveAndMilestones(upperRecords), [upperRecords]);
 
-      // ① 最大連勝
-      updateTracker(wins, rank === 1, date);
+  const effectiveRoom: Room =
+    selectedRoom === '鳳凰卓' && phoenixRecords.length === 0 && upperRecords.length > 0
+      ? '特上卓'
+      : selectedRoom === '特上卓' && upperRecords.length === 0 && phoenixRecords.length > 0
+      ? '鳳凰卓'
+      : selectedRoom;
 
-      // ② 最大連対
-      updateTracker(rentai, rank === 1 || rank === 2, date);
+  const activeRecords = effectiveRoom === '鳳凰卓' ? phoenixRecords : upperRecords;
+  const activeStats = effectiveRoom === '鳳凰卓' ? phoenixStats : upperStats;
+  const { consecutive: consecutiveStats, milestones: milestoneStats } = activeStats;
 
-      // ③ 避ラス（ラス抜き）
-      updateTracker(avoidLast, rank !== 4, date);
-
-      // ④ 最大ラス連
-      updateTracker(consecutiveLasts, rank === 4, date);
-
-      // ⑤ 連続逆連対
-      updateTracker(gyakuRentai, rank === 3 || rank === 4, date);
-
-      // ⑥ 連続トップなし（トップ抜き）
-      updateTracker(noTop, rank !== 1, date);
-    });
-
-    return {
-      wins,
-      rentai,
-      avoidLast,
-      consecutiveLasts,
-      gyakuRentai,
-      noTop
-    };
-  }, [records]);
-
-  // 2. マイルストーン記録の算出（最高/最低レーティング、最大/最小段位PT）
-  const milestoneStats = useMemo(() => {
-    let maxRating: number | null = null;
-    let maxRatingDate = '';
-    let minRating: number | null = null;
-    let minRatingDate = '';
-    let maxDanScore: number | null = null;
-    let maxDanLabel = '';
-    let maxDanDate = '';
-    let minDanScore: number | null = null;
-    let minDanLabel = '';
-    let minDanDate = '';
-
-    records.forEach(r => {
-      // レーティング（ratingAfter を使用）
-      const rating = r.ratingAfter ?? r.rating;
-      if (rating !== undefined) {
-        if (maxRating === null || rating > maxRating) {
-          maxRating = rating;
-          maxRatingDate = r.date;
-        }
-        if (minRating === null || rating < minRating) {
-          minRating = rating;
-          minRatingDate = r.date;
-        }
-      }
-
-      // 段位PT（danAfter + pointAfter で比較）
-      if (r.danAfter && r.pointAfter !== undefined) {
-        const score = danToScore(r.danAfter, r.pointAfter);
-        const label = `${r.danAfter} ${r.pointAfter}pt`;
-        if (maxDanScore === null || score > maxDanScore) {
-          maxDanScore = score;
-          maxDanLabel = label;
-          maxDanDate = r.date;
-        }
-        if (minDanScore === null || score < minDanScore) {
-          minDanScore = score;
-          minDanLabel = label;
-          minDanDate = r.date;
-        }
-      }
-    });
-
-    return {
-      maxRating, maxRatingDate,
-      minRating, minRatingDate,
-      maxDanLabel, maxDanDate,
-      minDanLabel, minDanDate,
-    };
-  }, [records]);
-
-  // 集計・ランキング算出（同一日の日付パースをキャッシュ）
   const { best, worst } = useMemo(() => {
     const map: Record<string, PeriodData> = {};
     const keyCache = new Map<string, { key: string; label: string }>();
@@ -216,7 +231,7 @@ const RecordsRoom = React.memo(function RecordsRoom({ records }: Props) {
         result = { key, label: `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日` };
       } else if (timeUnit === 'week') {
         const day = d.getDay();
-        const diff = d.getDate() - day + (day === 0 ? -6 : 1); // 月曜起算
+        const diff = d.getDate() - day + (day === 0 ? -6 : 1);
         const monday = new Date(d.getFullYear(), d.getMonth(), diff);
         const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
         const fmt = (date: Date) =>
@@ -228,7 +243,7 @@ const RecordsRoom = React.memo(function RecordsRoom({ records }: Props) {
       } else {
         result = {
           key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`,
-          label: `${d.getFullYear()}年${d.getMonth() + 1}月`
+          label: `${d.getFullYear()}年${d.getMonth() + 1}月`,
         };
       }
 
@@ -236,10 +251,9 @@ const RecordsRoom = React.memo(function RecordsRoom({ records }: Props) {
       return result;
     };
 
-    for (let i = 0; i < records.length; i++) {
-      const r = records[i];
+    for (let i = 0; i < activeRecords.length; i++) {
+      const r = activeRecords[i];
       const keyInfo = getPeriodKey(r.date);
-
       if (keyInfo.key === 'invalid') continue;
 
       if (!map[keyInfo.key]) {
@@ -249,47 +263,42 @@ const RecordsRoom = React.memo(function RecordsRoom({ records }: Props) {
           totalPt: 0,
           count: 0,
           avgRank: 0,
-          ranks: [0, 0, 0, 0]
+          ranks: [0, 0, 0, 0],
         };
       }
 
       const item = map[keyInfo.key];
-      item.totalPt += (r.delta || 0);
+      item.totalPt += r.delta || 0;
       item.count += 1;
-      if (r.rank >= 1 && r.rank <= 4) {
-        item.ranks[r.rank - 1] += 1;
-      }
+      if (r.rank >= 1 && r.rank <= 4) item.ranks[r.rank - 1] += 1;
     }
 
-    // 平均順位の計算
-    Object.values(map).forEach(item => {
+    Object.values(map).forEach((item) => {
       const totalRanks = item.ranks[0] * 1 + item.ranks[1] * 2 + item.ranks[2] * 3 + item.ranks[3] * 4;
       item.avgRank = totalRanks / item.count;
     });
 
     const items = Object.values(map);
-
-    // 最高獲得ポイント: totalPt > 0 のものを降順ソート
     const bestRankings = items
-      .filter(item => item.totalPt > 0)
+      .filter((item) => item.totalPt > 0)
       .sort((a, b) => b.totalPt - a.totalPt)
       .slice(0, 3);
-
-    // 最大喪失ポイント: totalPt < 0 のものを昇順ソート（マイナスが大きい順）
     const worstRankings = items
-      .filter(item => item.totalPt < 0)
+      .filter((item) => item.totalPt < 0)
       .sort((a, b) => a.totalPt - b.totalPt)
       .slice(0, 3);
 
     return { best: bestRankings, worst: worstRankings };
-  }, [records, timeUnit]);
+  }, [activeRecords, timeUnit]);
 
-  if (records.length === 0) {
+  if (phoenixRecords.length === 0 && upperRecords.length === 0) {
     return (
-      <div className="text-center text-slate-500 py-16 glass-panel flex flex-col items-center justify-center gap-3">
-        <Trophy size={48} className="text-slate-600 dark:text-slate-400 opacity-40 animate-pulse" />
-        <p className="text-base font-semibold">対局データがありません。</p>
-        <p className="text-xs text-slate-400">対局履歴を登録すると、ここに記録室（ランキングと連続記録）が表示されます。</p>
+      <div className="py-14 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/30 flex flex-col items-center justify-center gap-2">
+        <Trophy size={32} className="text-slate-400" />
+        <p className="text-sm font-bold text-slate-600 dark:text-slate-300">鳳凰卓・特上卓の対局データがありません</p>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          対局履歴を登録すると、卓ごとの記録室が表示されます。
+        </p>
       </div>
     );
   }
@@ -328,10 +337,77 @@ const RecordsRoom = React.memo(function RecordsRoom({ records }: Props) {
 
   return (
     <div className="space-y-6">
-      {/* ① 通算連続記録 */}
+      {/* ⓪ 鳳凰卓・特上卓 2卓サマリー比較（クリックで詳細を切替） */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {ROOM_META.map((meta) => {
+          const list = meta.room === '鳳凰卓' ? phoenixRecords : upperRecords;
+          const st = meta.room === '鳳凰卓' ? phoenixStats : upperStats;
+          const isSelected = effectiveRoom === meta.room;
+          return (
+            <button
+              key={meta.room}
+              type="button"
+              onClick={() => setSelectedRoom(meta.room)}
+              disabled={list.length === 0}
+              className={`text-left rounded-2xl p-4 border transition-all disabled:opacity-45 disabled:cursor-not-allowed ${
+                isSelected
+                  ? meta.activeBorder
+                  : 'border-slate-200 dark:border-slate-700/70 bg-slate-50/90 dark:bg-slate-800/50 hover:border-slate-300 dark:hover:border-slate-600'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2">
+                  <span className={`text-sm font-extrabold ${meta.accent}`}>{meta.title}</span>
+                  {isSelected && (
+                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${meta.badgeBg}`}>
+                      表示中
+                    </span>
+                  )}
+                </div>
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                  {list.length}戦
+                </span>
+              </div>
+              {list.length === 0 ? (
+                <div className="text-xs text-slate-400">データなし</div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center tabular-nums">
+                  <div className="rounded-lg bg-white/70 dark:bg-slate-900/50 py-1.5 px-1">
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">最大連勝</div>
+                    <div className="text-sm font-extrabold text-orange-600 dark:text-orange-400">
+                      {st.consecutive.wins.maxCount}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white/70 dark:bg-slate-900/50 py-1.5 px-1">
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">最大連対</div>
+                    <div className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400">
+                      {st.consecutive.rentai.maxCount}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white/70 dark:bg-slate-900/50 py-1.5 px-1">
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">避ラス</div>
+                    <div className="text-sm font-extrabold text-cyan-600 dark:text-cyan-400">
+                      {st.consecutive.avoidLast.maxCount}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-white/70 dark:bg-slate-900/50 py-1.5 px-1">
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">最高R</div>
+                    <div className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
+                      {st.milestones.maxRating !== null ? `R${st.milestones.maxRating}` : '-'}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ① 連続記録（選択中の卓のみ） */}
       <div className="space-y-3">
         <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5 uppercase tracking-wider">
-          <Trophy size={14} className="text-indigo-500 dark:text-indigo-400" /> 通算連続記録
+          <Trophy size={14} className="text-indigo-500 dark:text-indigo-400" />
+          {effectiveRoom} 連続記録
         </h3>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
           {streakCards.map((c) => (
@@ -359,10 +435,11 @@ const RecordsRoom = React.memo(function RecordsRoom({ records }: Props) {
         </div>
       </div>
 
-      {/* ② マイルストーン記録 */}
+      {/* ② マイルストーン記録（選択中の卓のみ） */}
       <div className="space-y-3">
         <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5 uppercase tracking-wider">
-          <Zap size={14} className="text-amber-500 dark:text-amber-400" /> マイルストーン記録
+          <Zap size={14} className="text-amber-500 dark:text-amber-400" />
+          {effectiveRoom} マイルストーン記録
         </h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
           {milestoneCards.map((m) => (
@@ -385,11 +462,12 @@ const RecordsRoom = React.memo(function RecordsRoom({ records }: Props) {
         </div>
       </div>
 
-      {/* ③ 期間別ポイントランキング */}
+      {/* ③ 期間別ポイントランキング（選択中の卓のみ） */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
           <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5 uppercase tracking-wider">
-            <Calendar size={14} className="text-indigo-500 dark:text-indigo-400" /> 期間別ポイントランキング
+            <Calendar size={14} className="text-indigo-500 dark:text-indigo-400" />
+            {effectiveRoom} 期間別ポイントランキング
           </h3>
           <div className="inline-flex bg-slate-200/80 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-300/60 dark:border-slate-700/60">
             {(['day', 'week', 'month'] as const).map((unit) => (
@@ -409,7 +487,6 @@ const RecordsRoom = React.memo(function RecordsRoom({ records }: Props) {
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* 栄光の記録 */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-950/70 overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 flex items-center gap-2.5">
               <div className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
@@ -457,7 +534,6 @@ const RecordsRoom = React.memo(function RecordsRoom({ records }: Props) {
             </div>
           </div>
 
-          {/* 試練の記録 */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-950/70 overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 flex items-center gap-2.5">
               <div className="p-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400">

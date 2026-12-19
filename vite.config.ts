@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -87,8 +89,9 @@ function tenhouSyncPlugin(): Plugin {
           }
 
           try {
-            const modPath = './scripts/fetch-tenhou.mjs';
-            const mod = (await import(/* @vite-ignore */ modPath)) as FetchModule;
+            const modFilePath = path.resolve(server.config.root || process.cwd(), 'scripts', 'fetch-tenhou.mjs');
+            const modUrl = pathToFileURL(modFilePath).href;
+            const mod = (await import(/* @vite-ignore */ modUrl)) as FetchModule;
             const result = await mod.syncTenhouPlayer(player, {
               maxFiles: 24,
               cooldownMinutes: 30,

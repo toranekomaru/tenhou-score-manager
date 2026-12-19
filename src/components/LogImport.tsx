@@ -12,12 +12,27 @@ import {
   Upload,
   RefreshCw,
   UserSearch,
+  Ban,
+  ShieldCheck,
 } from 'lucide-react';
+import {
+  DuplicateStatus,
+  CandidateMatchInfo,
+  normalizeDateKey,
+  makeSkipKey,
+  loadSkippedKeys,
+  addSkippedKeys,
+  clearSkippedKeys,
+  buildExistingIndex,
+  classifyDuplicate,
+} from '../utils/importDedupe';
 
 type ImportMode = 'auto' | 'json' | 'text';
 
 interface ParsedGame {
   key: string;
+  skipKey: string;
+  logId?: string;
   date: string;
   rank: Rank;
   rule: Rule;
@@ -26,7 +41,9 @@ interface ParsedGame {
   ratingBefore: number;
   ratingAfter: number;
   ratingUnknown: boolean;
-  isDuplicate: boolean;
+  status: DuplicateStatus;
+  match: CandidateMatchInfo | null;
+  selected: boolean;
 }
 
 interface SyncApiResponse {
@@ -50,6 +67,7 @@ interface SyncApiResponse {
 }
 
 const PLAYER_STORAGE_KEY = 'tenhou_sync_player';
+const FUZZY_WINDOW_STORAGE_KEY = 'tenhou_import_fuzzy_minutes';
 
 const KANJI_DAN_MAP: Record<string, Dan> = {
   '四段': '4段',
@@ -78,25 +96,27 @@ const RANK_BADGE: Record<number, string> = {
 const LOG_REGEX =
   /^(\d)位\s+(?:\d+分\s+)?(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+([三四]?)([般上特鳳])([東南])[^\s]*\s+([一二三四五六七八九十\d]+段)(\d+)pt(?:([+-]?\d+)pt)?\s+(?:R(\d+)\s+)?/;
 
-function normalizeDateKey(raw: string): string {
-  const normalized = raw.trim().replace(' ', 'T');
-  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/.exec(normalized);
-  if (match) return match[1].replace('T', ' ');
-  const d = new Date(raw);
-  if (isNaN(d.getTime())) return raw;
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  return `${y}-${m}-${day} ${hh}:${mm}`;
+function formatMatchNote(match: CandidateMatchInfo | null, status: DuplicateStatus): string {
+  if (!match) {
+    if (status === 'skipped') return '前回スキップ済';
+    if (status === 'exact') return '同一バッチ/完全一致';
+    return '';
+  }
+  const timePart = match.existingDate.slice(5); // MM-DD HH:mm
+  if (match.diffMinutes === 0) return `既存 ${timePart}（一致）`;
+  const sign = match.diffMinutes > 0 ? '+' : '';
+  return `既存 ${timePart}（${sign}${match.diffMinutes}分）`;
 }
 
 export default function LogImport() {
   const [mode, setMode] = useState<ImportMode>('auto');
   const [playerName, setPlayerName] = useState(() => localStorage.getItem(PLAYER_STORAGE_KEY) || '');
+  const [fuzzyMinutes, setFuzzyMinutes] = useState<number>(() => {
+    const saved = Number(localStorage.getItem(FUZZY_WINDOW_STORAGE_KEY));
+    return Number.isFinite(saved) && saved >= 0 ? saved : 60;
+  });
+  const [skippedCount, setSkippedCount] = useState<number>(() => loadSkippedKeys().size);
   const [syncing, setSyncing] = useState(false);
-  const [lastSyncedRows, setLastSyncedRows] = useState<ParsedGame[]>([]);
 
   const [logText, setLogText] = useState('');
   const [parsedGames, setParsedGames] = useState<ParsedGame[]>([]);
@@ -109,9 +129,15 @@ export default function LogImport() {
 
   const settings = useLiveQuery(() => db.settings.get(1));
 
+  const updateFuzzyMinutes = (val: number) => {
+    setFuzzyMinutes(val);
+    localStorage.setItem(FUZZY_WINDOW_STORAGE_KEY, String(val));
+  };
+
   const getExistingContext = async () => {
     const allRecords = await db.gameRecords.orderBy('date').toArray();
-    const existingDates = new Set(allRecords.map((r) => normalizeDateKey(r.date)));
+    const existingIndex = buildExistingIndex(allRecords);
+    const skippedKeys = loadSkippedKeys();
     const latestRating =
       allRecords.length > 0
         ? allRecords[allRecords.length - 1].rating
@@ -121,12 +147,13 @@ export default function LogImport() {
         ? allRecords[allRecords.length - 1].startDan
         : settings?.currentDan ?? '7段';
     const deltas = settings?.ratingDeltas || { 1: 6, 2: 2, 3: -2, 4: -6 };
-    return { existingDates, latestRating, latestDan, deltas };
+    return { existingIndex, skippedKeys, latestRating, latestDan, deltas };
   };
 
   const buildParsedFromObjects = async (rawGames: unknown[]) => {
-    const { existingDates, latestRating, latestDan, deltas } = await getExistingContext();
-    const seenInBatch = new Set<string>();
+    const { existingIndex, skippedKeys, latestRating, latestDan, deltas } = await getExistingContext();
+    const seenBatchLogIds = new Set<string>();
+    const seenBatchDates = new Set<string>();
     const tempParsed: ParsedGame[] = [];
     let skippedInvalid = 0;
 
@@ -155,18 +182,28 @@ export default function LogImport() {
       }
 
       const rank = rankNum as Rank;
+      const logId = typeof g.logId === 'string' && g.logId.trim() ? g.logId.trim() : undefined;
       const dateKey = normalizeDateKey(dateRaw);
-      const isDuplicate = existingDates.has(dateKey) || seenInBatch.has(dateKey);
-      seenInBatch.add(dateKey);
+      const candidate = { logId, date: dateKey, room: roomVal, rule: ruleVal, rank };
+      const { status, match } = classifyDuplicate(
+        candidate,
+        existingIndex,
+        skippedKeys,
+        seenBatchLogIds,
+        seenBatchDates,
+        fuzzyMinutes
+      );
+
+      if (logId) seenBatchLogIds.add(logId);
+      seenBatchDates.add(dateKey);
 
       const hasExplicitRating = typeof g.rating === 'number' && isFinite(g.rating) && g.rating > 0;
       const deltaR = deltas[rank] ?? 0;
       const ratingBefore = hasExplicitRating ? (g.rating as number) - deltaR : runningRating;
       const ratingAfter = hasExplicitRating ? (g.rating as number) : runningRating + deltaR;
 
-      if (!isDuplicate) {
-        runningRating = ratingAfter;
-      }
+      const selected = status === 'new';
+      if (selected) runningRating = ratingAfter;
 
       const startDan: Dan =
         typeof g.startDan === 'string' && KANJI_DAN_MAP[g.startDan]
@@ -174,7 +211,9 @@ export default function LogImport() {
           : latestDan;
 
       tempParsed.push({
-        key: `${typeof g.logId === 'string' ? g.logId : dateKey}-${index}`,
+        key: `${logId || dateKey}-${index}`,
+        skipKey: makeSkipKey(candidate),
+        logId,
         date: dateKey.replace(' ', 'T'),
         rank,
         rule: ruleVal,
@@ -183,13 +222,41 @@ export default function LogImport() {
         ratingBefore: Math.round(ratingBefore * 10) / 10,
         ratingAfter: Math.round(ratingAfter * 10) / 10,
         ratingUnknown: !hasExplicitRating,
-        isDuplicate,
+        status,
+        match,
+        selected,
       });
     });
 
     return { tempParsed, skippedInvalid };
   };
 
+  // チェック変更時に仮R（ratingUnknown）を連続再計算
+  const recalcDraftRatings = (list: ParsedGame[], baseRating: number): ParsedGame[] => {
+    const deltas = settings?.ratingDeltas || { 1: 6, 2: 2, 3: -2, 4: -6 };
+    let running = baseRating;
+    return list.map((g) => {
+      if (!g.ratingUnknown) {
+        if (g.selected) running = g.ratingAfter;
+        return g;
+      }
+      const deltaR = deltas[g.rank] ?? 0;
+      const ratingBefore = Math.round(running * 10) / 10;
+      const ratingAfter = Math.round((running + deltaR) * 10) / 10;
+      if (g.selected) running = ratingAfter;
+      return { ...g, ratingBefore, ratingAfter };
+    });
+  };
+
+  const toggleRow = async (key: string) => {
+    const { latestRating } = await getExistingContext();
+    setParsedGames((prev) => {
+      const toggled = prev.map((g) => (g.key === key ? { ...g, selected: !g.selected } : g));
+      return recalcDraftRatings(toggled, latestRating);
+    });
+  };
+
+  // 名前を入力して差分取得（重複・手入力ズレを確認できるプレビューへ）
   const handleAutoSync = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = playerName.trim();
@@ -202,7 +269,7 @@ export default function LogImport() {
     setSyncing(true);
     setErrorMsg('');
     setSuccessMsg('');
-    setLastSyncedRows([]);
+    setParsedGames([]);
 
     try {
       const res = await fetch('/api/tenhou-sync', {
@@ -232,26 +299,29 @@ export default function LogImport() {
       }
 
       const { tempParsed } = await buildParsedFromObjects(games);
-      const newOnes = tempParsed.filter((g) => !g.isDuplicate);
-      const dupCount = tempParsed.length - newOnes.length;
+      const actionable = tempParsed.filter((g) => g.status === 'new' || g.status === 'fuzzy');
+      const autoSkippedKeys = tempParsed
+        .filter((g) => g.status === 'exact')
+        .map((g) => g.skipKey);
 
-      if (newOnes.length > 0) {
-        await db.gameRecords.bulkAdd(
-          newOnes.map((game) => ({
-            date: game.date,
-            rank: game.rank,
-            rule: game.rule,
-            room: game.room,
-            startDan: game.startDan,
-            rating: game.ratingAfter,
-            finalScore: 0,
-          }))
-        );
-        setLastSyncedRows(newOnes);
-        setSuccessMsg(`${data.message} 新規 ${newOnes.length} 件を対局履歴に自動登録しました（重複 ${dupCount} 件スキップ）。`);
-      } else {
-        setSuccessMsg(`${data.message} すべて登録済みでした（重複 ${dupCount} 件スキップ）。`);
+      if (autoSkippedKeys.length > 0) {
+        const updated = addSkippedKeys(autoSkippedKeys);
+        setSkippedCount(updated.size);
       }
+
+      if (actionable.length === 0) {
+        setSuccessMsg(
+          `${data.message} 新規または確認が必要な対局はありません（重複・スキップ済 ${tempParsed.length} 件）。`
+        );
+        return;
+      }
+
+      setParsedGames(tempParsed);
+      const newCount = tempParsed.filter((g) => g.status === 'new').length;
+      const fuzzyCount = tempParsed.filter((g) => g.status === 'fuzzy').length;
+      setSuccessMsg(
+        `${data.message} 確認してください（新規 ${newCount}件 / 重複候補 ${fuzzyCount}件）。`
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : '自動取得中にエラーが発生しました。';
       setErrorMsg(msg);
@@ -322,7 +392,9 @@ export default function LogImport() {
       return;
     }
 
-    const { existingDates, latestRating, deltas } = await getExistingContext();
+    const { existingIndex, skippedKeys, latestRating, deltas } = await getExistingContext();
+    const seenBatchLogIds = new Set<string>();
+    const seenBatchDates = new Set<string>();
     const singleLineText = logText
       .replace(/[\r\n\t]+/g, ' ')
       .replace(/\s+/g, ' ')
@@ -360,17 +432,30 @@ export default function LogImport() {
 
       const rule: Rule = ruleChar === '東' ? '東風' : '東南';
       const startDan: Dan = KANJI_DAN_MAP[danRaw] || '4段';
-      const isDuplicate = existingDates.has(dateRaw);
+      const dateKey = normalizeDateKey(dateRaw);
+      const candidate = { date: dateKey, room, rule, rank };
+      const { status, match: dupMatch } = classifyDuplicate(
+        candidate,
+        existingIndex,
+        skippedKeys,
+        seenBatchLogIds,
+        seenBatchDates,
+        fuzzyMinutes
+      );
+      seenBatchDates.add(dateKey);
+
       const ratingUnknown = ratingBeforeRaw === undefined;
       const deltaR = deltas[rank] ?? 0;
       const ratingBefore = ratingUnknown ? runningRating : Number(ratingBeforeRaw);
       const ratingAfter = Math.round((ratingBefore + deltaR) * 10) / 10;
+      const selected = status === 'new';
 
-      if (!isDuplicate) runningRating = ratingAfter;
+      if (selected) runningRating = ratingAfter;
 
       tempParsed.push({
-        key: `${dateRaw}-${index}`,
-        date: dateRaw.replace(' ', 'T'),
+        key: `${dateKey}-${index}`,
+        skipKey: makeSkipKey(candidate),
+        date: dateKey.replace(' ', 'T'),
         rank,
         rule,
         room,
@@ -378,7 +463,9 @@ export default function LogImport() {
         ratingBefore,
         ratingAfter,
         ratingUnknown,
-        isDuplicate,
+        status,
+        match: dupMatch,
+        selected,
       });
     });
 
@@ -393,57 +480,86 @@ export default function LogImport() {
     }
   };
 
-  const handleImport = async () => {
-    const toImport = parsedGames.filter((g) => !g.isDuplicate);
-    if (toImport.length === 0) {
-      setErrorMsg('インポート可能な新規対局履歴がありません。');
-      return;
-    }
+  // チェックした分だけ登録し、未チェック分はすべて恒久スキップ記録に保存
+  const handleImportSelected = async () => {
+    const toImport = parsedGames.filter((g) => g.selected);
+    const toSkip = parsedGames.filter((g) => !g.selected);
+
+    if (toImport.length === 0 && toSkip.length === 0) return;
 
     setImporting(true);
     setErrorMsg('');
     setSuccessMsg('');
 
     try {
-      await db.gameRecords.bulkAdd(
-        toImport.map((game) => ({
-          date: game.date,
-          rank: game.rank,
-          rule: game.rule,
-          room: game.room,
-          startDan: game.startDan,
-          rating: game.ratingAfter,
-          finalScore: 0,
-        }))
-      );
+      if (toImport.length > 0) {
+        await db.gameRecords.bulkAdd(
+          toImport.map((game) => ({
+            date: game.date,
+            rank: game.rank,
+            rule: game.rule,
+            room: game.room,
+            startDan: game.startDan,
+            rating: game.ratingAfter,
+            finalScore: 0,
+            ...(game.logId ? { logId: game.logId } : {}),
+          }))
+        );
+      }
 
-      setSuccessMsg(`${toImport.length} 件の新規対局を登録しました！`);
+      if (toSkip.length > 0) {
+        const updated = addSkippedKeys(toSkip.map((g) => g.skipKey));
+        setSkippedCount(updated.size);
+      }
+
+      setSuccessMsg(
+        `新規 ${toImport.length} 件を登録し、${toSkip.length} 件を恒久スキップとして記録しました（次回以降は表示・登録されません）。`
+      );
       setLogText('');
       setParsedGames([]);
       setSourceName('');
       if (fileInputRef.current) fileInputRef.current.value = '';
     } catch (err) {
       console.error(err);
-      setErrorMsg('データベースへのインポート中にエラーが発生しました。');
+      setErrorMsg('データベースへの登録中にエラーが発生しました。');
     } finally {
       setImporting(false);
     }
   };
 
+  const handleSkipAll = () => {
+    if (parsedGames.length === 0) return;
+    const updated = addSkippedKeys(parsedGames.map((g) => g.skipKey));
+    setSkippedCount(updated.size);
+    setSuccessMsg(`${parsedGames.length} 件すべてを恒久スキップとして記録しました（次回以降は表示・登録されません）。`);
+    setParsedGames([]);
+    setSourceName('');
+    setLogText('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleClearSkipped = () => {
+    if (!window.confirm('恒久スキップ記録をすべて解除しますか？')) return;
+    clearSkippedKeys();
+    setSkippedCount(0);
+    setSuccessMsg('スキップ記録をリセットしました。');
+  };
+
   const switchMode = (nextMode: ImportMode) => {
     setMode(nextMode);
     setParsedGames([]);
-    setLastSyncedRows([]);
     setErrorMsg('');
     setSuccessMsg('');
   };
 
-  const newGamesCount = parsedGames.filter((g) => !g.isDuplicate).length;
-  const duplicateGamesCount = parsedGames.filter((g) => g.isDuplicate).length;
+  const selectedCount = parsedGames.filter((g) => g.selected).length;
+  const newCount = parsedGames.filter((g) => g.status === 'new').length;
+  const fuzzyCount = parsedGames.filter((g) => g.status === 'fuzzy').length;
+  const dupCount = parsedGames.filter((g) => g.status === 'exact' || g.status === 'skipped').length;
 
   return (
     <div className="space-y-4">
-      {/* モード切替 */}
+      {/* モード切替 + 手入力ゆらぎ許容設定 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex flex-wrap bg-slate-200/80 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-300/60 dark:border-slate-700/60">
           <button
@@ -480,9 +596,25 @@ export default function LogImport() {
             <Clipboard size={14} /> テキスト貼り付け
           </button>
         </div>
+
+        <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+          <ShieldCheck size={14} className="text-indigo-500 dark:text-indigo-400 shrink-0" />
+          <span className="font-semibold">重複許容:</span>
+          <select
+            value={fuzzyMinutes}
+            onChange={(e) => updateFuzzyMinutes(Number(e.target.value))}
+            className="glass-input text-xs font-bold py-1 px-2 h-8 rounded-lg"
+            title="同じ卓・ルール・順位でこの時間差以内の既存記録を重複候補として自動スキップします"
+          >
+            <option value={30}>±30分</option>
+            <option value={60}>±60分</option>
+            <option value={120}>±120分</option>
+            <option value={0}>完全一致のみ</option>
+          </select>
+        </div>
       </div>
 
-      {/* ===== ① 名前入力ワンクリック差分登録 ===== */}
+      {/* ① 名前入力差分取得 */}
       {mode === 'auto' && (
         <div className="space-y-3">
           <form onSubmit={handleAutoSync} className="flex flex-col sm:flex-row gap-2">
@@ -504,20 +636,20 @@ export default function LogImport() {
               }`}
             >
               <RefreshCw size={14} className={syncing ? 'animate-spin' : ''} />
-              {syncing ? '差分を取得中...' : '差分を取得して登録'}
+              {syncing ? '差分を取得中...' : '差分を取得して確認'}
             </button>
           </form>
 
           <div className="p-2.5 bg-slate-100/80 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 rounded-xl text-[11px] text-slate-600 dark:text-slate-400 flex items-start gap-1.5">
             <Info size={13} className="text-indigo-500 dark:text-indigo-400 shrink-0 mt-0.5" />
             <span>
-              ローカル開発サーバー経由で鳳凰卓の公開ログ（<code className="font-mono">scc</code>）から差分のみを低負荷取得します（同時1接続・クールダウン30分・2.5秒間隔・<code className="font-mono">.mjlog</code> 取得なし）。未登録の対局だけを仮Rで自動登録します。
+              手入力の日時ズレ（同じ卓・ルール・順位で <strong>±{fuzzyMinutes}分以内</strong>）を自動検出して<strong>重複候補</strong>として初期OFFにします。チェックを外して登録・スキップした対局は恒久的にスキップされます。
             </span>
           </div>
         </div>
       )}
 
-      {/* ===== ② JSONモード ===== */}
+      {/* ② JSONモード */}
       {mode === 'json' && (
         <div
           onDragOver={(e) => {
@@ -553,7 +685,7 @@ export default function LogImport() {
         </div>
       )}
 
-      {/* ===== ③ テキストモード ===== */}
+      {/* ③ テキストモード */}
       {mode === 'text' && (
         <div className="space-y-3">
           <textarea
@@ -587,120 +719,145 @@ export default function LogImport() {
         </div>
       )}
 
-      {/* 自動登録した直近データ一覧 */}
-      {mode === 'auto' && lastSyncedRows.length > 0 && (
-        <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-950/70 max-h-56 overflow-y-auto">
-          <table className="w-full text-xs text-left whitespace-nowrap tabular-nums">
-            <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold">
-              <tr>
-                <th className="px-3 py-2 text-center">状態</th>
-                <th className="px-3 py-2">日時</th>
-                <th className="px-3 py-2 text-center">卓</th>
-                <th className="px-3 py-2 text-center">順位</th>
-                <th className="px-3 py-2 text-right">仮R</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/60">
-              {lastSyncedRows.map((game) => (
-                <tr key={game.key}>
-                  <td className="px-3 py-2 text-center">
-                    <span className="inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                      登録済
-                    </span>
-                  </td>
-                  <td className="px-3 py-2 text-slate-700 dark:text-slate-200">{game.date.replace('T', ' ')}</td>
-                  <td className="px-3 py-2 text-center font-bold text-slate-700 dark:text-slate-200">
-                    {game.room === '鳳凰卓' ? '鳳' : '特'}
-                    {game.rule === '東風' ? '東' : '南'}
-                  </td>
-                  <td className="px-3 py-2 text-center">
-                    <span className={`inline-flex items-center justify-center w-5 h-5 rounded-md font-extrabold text-[11px] ${RANK_BADGE[game.rank] ?? ''}`}>
-                      {game.rank}
-                    </span>
-                  </td>
-                  <td className="px-3 py-2 text-right font-bold text-purple-600 dark:text-purple-400">
-                    R{game.ratingAfter.toFixed(1)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {/* JSON / テキスト 手動プレビュー */}
+      {/* プレビュー（全モード共通） */}
       {parsedGames.length > 0 && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
-              解析結果: <strong className="text-emerald-600 dark:text-emerald-400">新規 {newGamesCount}件</strong> / 重複 {duplicateGamesCount}件
+            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums flex flex-wrap items-center gap-2">
+              <span>
+                新規 <strong className="text-emerald-600 dark:text-emerald-400">{newCount}</strong>
+              </span>
+              <span>
+                重複候補 <strong className="text-amber-600 dark:text-amber-400">{fuzzyCount}</strong>
+              </span>
+              <span>
+                重複/スキップ済 <strong className="text-slate-500 dark:text-slate-400">{dupCount}</strong>
+              </span>
             </div>
-            <button
-              type="button"
-              onClick={handleImport}
-              disabled={importing || newGamesCount === 0}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                importing || newGamesCount === 0
-                  ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
-                  : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
-              }`}
-            >
-              <ArrowDownToLine size={14} />
-              {importing ? '登録中...' : `${newGamesCount} 件の新規対局を登録`}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSkipAll}
+                disabled={importing}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-all"
+              >
+                <Ban size={13} /> すべてスキップ
+              </button>
+              <button
+                type="button"
+                onClick={handleImportSelected}
+                disabled={importing}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm disabled:opacity-50 transition-all"
+              >
+                <ArrowDownToLine size={14} />
+                {importing
+                  ? '処理中...'
+                  : selectedCount > 0
+                  ? `チェックした ${selectedCount} 件を登録（残りは今後スキップ）`
+                  : '未チェック分をすべて今後スキップ'}
+              </button>
+            </div>
           </div>
 
-          <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-950/70 max-h-64 overflow-y-auto">
+          <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-950/70 max-h-72 overflow-y-auto">
             <table className="w-full text-xs text-left whitespace-nowrap tabular-nums">
               <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold">
                 <tr>
-                  <th className="px-3 py-2 text-center">状態</th>
+                  <th className="px-3 py-2 text-center w-10">登録</th>
+                  <th className="px-3 py-2 text-center">判定</th>
                   <th className="px-3 py-2">日時</th>
                   <th className="px-3 py-2 text-center">卓</th>
                   <th className="px-3 py-2 text-center">順位</th>
-                  <th className="px-3 py-2 text-right">仮変動後R</th>
+                  <th className="px-3 py-2 text-right">仮R</th>
+                  <th className="px-3 py-2">照合メモ</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/60">
-                {parsedGames.map((game) => (
-                  <tr
-                    key={game.key}
-                    className={game.isDuplicate ? 'opacity-45' : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/30'}
-                  >
-                    <td className="px-3 py-2 text-center">
-                      <span
-                        className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                          game.isDuplicate
-                            ? 'bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                            : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        }`}
-                      >
-                        {game.isDuplicate ? '重複' : '新規'}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2 text-slate-700 dark:text-slate-200">
-                      {game.date.replace('T', ' ')}
-                    </td>
-                    <td className="px-3 py-2 text-center font-bold text-slate-700 dark:text-slate-200">
-                      {game.room === '鳳凰卓' ? '鳳' : '特'}
-                      {game.rule === '東風' ? '東' : '南'}
-                    </td>
-                    <td className="px-3 py-2 text-center">
-                      <span className={`inline-flex items-center justify-center w-5 h-5 rounded-md font-extrabold text-[11px] ${RANK_BADGE[game.rank] ?? ''}`}>
-                        {game.rank}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2 text-right font-bold text-purple-600 dark:text-purple-400">
-                      R{game.ratingAfter.toFixed(1)}
-                      {game.ratingUnknown && (
-                        <span className="ml-1 text-[10px] font-normal text-slate-400">(仮)</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {parsedGames.map((game) => {
+                  const statusBadge =
+                    game.status === 'new'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : game.status === 'fuzzy'
+                      ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                      : 'bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400';
+                  const statusLabel =
+                    game.status === 'new'
+                      ? '新規'
+                      : game.status === 'fuzzy'
+                      ? '重複候補'
+                      : game.status === 'skipped'
+                      ? 'スキップ済'
+                      : '重複';
+                  const note = formatMatchNote(game.match, game.status);
+
+                  return (
+                    <tr
+                      key={game.key}
+                      className={
+                        game.selected
+                          ? 'hover:bg-slate-50/80 dark:hover:bg-slate-800/30'
+                          : 'opacity-55 hover:opacity-85 transition-opacity'
+                      }
+                    >
+                      <td className="px-3 py-2 text-center">
+                        <input
+                          type="checkbox"
+                          checked={game.selected}
+                          onChange={() => toggleRow(game.key)}
+                          className="w-4 h-4 rounded accent-indigo-600 cursor-pointer"
+                          aria-label={`${game.date} を登録対象にする`}
+                        />
+                      </td>
+                      <td className="px-3 py-2 text-center">
+                        <span className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold ${statusBadge}`}>
+                          {statusLabel}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-slate-700 dark:text-slate-200">
+                        {game.date.replace('T', ' ')}
+                      </td>
+                      <td className="px-3 py-2 text-center font-bold text-slate-700 dark:text-slate-200">
+                        {game.room === '鳳凰卓' ? '鳳' : '特'}
+                        {game.rule === '東風' ? '東' : '南'}
+                      </td>
+                      <td className="px-3 py-2 text-center">
+                        <span
+                          className={`inline-flex items-center justify-center w-5 h-5 rounded-md font-extrabold text-[11px] ${
+                            RANK_BADGE[game.rank] ?? ''
+                          }`}
+                        >
+                          {game.rank}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-right font-bold text-purple-600 dark:text-purple-400">
+                        R{game.ratingAfter.toFixed(1)}
+                        {game.ratingUnknown && (
+                          <span className="ml-1 text-[10px] font-normal text-slate-400">(仮)</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        {note || '-'}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* スキップ履歴ステータス */}
+      {skippedCount > 0 && (
+        <div className="flex items-center justify-end gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1">
+          <span className="tabular-nums">恒久スキップ記録: {skippedCount}件</span>
+          <button
+            type="button"
+            onClick={handleClearSkipped}
+            className="underline underline-offset-2 hover:text-rose-500 dark:hover:text-rose-400 font-semibold"
+          >
+            リセット
+          </button>
         </div>
       )}
     </div>
