@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import { GameRecord } from '../types';
 import { 
   Trophy, TrendingUp, TrendingDown, Award, Sparkles, Frown, Gamepad2, Calendar,
@@ -97,7 +97,7 @@ const formatDateTime = (dateStr: string): string => {
   return `${M}月${D}日 ${HH}:${mm}`;
 };
 
-export default function RecordsRoom({ records }: Props) {
+const RecordsRoom = React.memo(function RecordsRoom({ records }: Props) {
   const [timeUnit, setTimeUnit] = useState<'day' | 'week' | 'month'>('day');
 
   // 1. 各種連続記録の算出
@@ -195,86 +195,52 @@ export default function RecordsRoom({ records }: Props) {
     };
   }, [records]);
 
-  if (records.length === 0) {
-    return (
-      <div className="text-center text-slate-500 py-16 glass-panel flex flex-col items-center justify-center gap-3">
-        <Trophy size={48} className="text-slate-600 dark:text-slate-400 opacity-40 animate-pulse" />
-        <p className="text-base font-semibold">対局データがありません。</p>
-        <p className="text-xs text-slate-400">対局履歴を登録すると、ここに記録室（ランキングと連続記録）が表示されます。</p>
-      </div>
-    );
-  }
-
-  // 週の月曜日〜日曜日の期間を取得
-  const getWeekKey = (dateString: string) => {
-    const normalized = dateString.includes(' ') ? dateString.replace(' ', 'T') : dateString;
-    const d = new Date(normalized);
-    if (isNaN(d.getTime())) {
-      return { key: 'invalid', label: '無効な日付' };
-    }
-    const day = d.getDay();
-    const diff = d.getDate() - day + (day === 0 ? -6 : 1); // 月曜起算
-    const monday = new Date(d.setDate(diff));
-    monday.setHours(0, 0, 0, 0);
-
-    const sunday = new Date(monday);
-    sunday.setDate(monday.getDate() + 6);
-    sunday.setHours(23, 59, 59, 999);
-
-    const format = (date: Date) => 
-      `${date.getFullYear()}/${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')}`;
-    const formatShort = (date: Date) => 
-      `${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')}`;
-
-    return {
-      key: format(monday),
-      label: `${format(monday)} 〜 ${formatShort(sunday)}`
-    };
-  };
-
-  // 日付の取得
-  const getDayKey = (dateString: string) => {
-    const normalized = dateString.includes(' ') ? dateString.replace(' ', 'T') : dateString;
-    const d = new Date(normalized);
-    if (isNaN(d.getTime())) {
-      return { key: 'invalid', label: '無効な日付' };
-    }
-    const format = (date: Date) => 
-      `${date.getFullYear()}/${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')}`;
-    return {
-      key: format(d),
-      label: `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
-    };
-  };
-
-  // 月の取得
-  const getMonthKey = (dateString: string) => {
-    const normalized = dateString.includes(' ') ? dateString.replace(' ', 'T') : dateString;
-    const d = new Date(normalized);
-    if (isNaN(d.getTime())) {
-      return { key: 'invalid', label: '無効な日付' };
-    }
-    return {
-      key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`,
-      label: `${d.getFullYear()}年${d.getMonth() + 1}月`
-    };
-  };
-
-  // 集計・ランキング算出
+  // 集計・ランキング算出（同一日の日付パースをキャッシュ）
   const { best, worst } = useMemo(() => {
     const map: Record<string, PeriodData> = {};
+    const keyCache = new Map<string, { key: string; label: string }>();
 
-    records.forEach(r => {
-      let keyInfo;
-      if (timeUnit === 'day') {
-        keyInfo = getDayKey(r.date);
+    const getPeriodKey = (dateString: string): { key: string; label: string } => {
+      const cacheKey = timeUnit === 'month' ? dateString.slice(0, 7) : dateString.slice(0, 10);
+      const cached = keyCache.get(cacheKey);
+      if (cached) return cached;
+
+      const normalized = dateString.includes(' ') ? dateString.replace(' ', 'T') : dateString;
+      const d = new Date(normalized);
+      let result: { key: string; label: string };
+
+      if (isNaN(d.getTime())) {
+        result = { key: 'invalid', label: '無効な日付' };
+      } else if (timeUnit === 'day') {
+        const key = `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
+        result = { key, label: `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日` };
       } else if (timeUnit === 'week') {
-        keyInfo = getWeekKey(r.date);
+        const day = d.getDay();
+        const diff = d.getDate() - day + (day === 0 ? -6 : 1); // 月曜起算
+        const monday = new Date(d.getFullYear(), d.getMonth(), diff);
+        const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
+        const fmt = (date: Date) =>
+          `${date.getFullYear()}/${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')}`;
+        const fmtShort = (date: Date) =>
+          `${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')}`;
+        const monKey = fmt(monday);
+        result = { key: monKey, label: `${monKey} 〜 ${fmtShort(sunday)}` };
       } else {
-        keyInfo = getMonthKey(r.date);
+        result = {
+          key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`,
+          label: `${d.getFullYear()}年${d.getMonth() + 1}月`
+        };
       }
 
-      if (keyInfo.key === 'invalid') return;
+      keyCache.set(cacheKey, result);
+      return result;
+    };
+
+    for (let i = 0; i < records.length; i++) {
+      const r = records[i];
+      const keyInfo = getPeriodKey(r.date);
+
+      if (keyInfo.key === 'invalid') continue;
 
       if (!map[keyInfo.key]) {
         map[keyInfo.key] = {
@@ -293,7 +259,7 @@ export default function RecordsRoom({ records }: Props) {
       if (r.rank >= 1 && r.rank <= 4) {
         item.ranks[r.rank - 1] += 1;
       }
-    });
+    }
 
     // 平均順位の計算
     Object.values(map).forEach(item => {
@@ -318,257 +284,122 @@ export default function RecordsRoom({ records }: Props) {
     return { best: bestRankings, worst: worstRankings };
   }, [records, timeUnit]);
 
+  if (records.length === 0) {
+    return (
+      <div className="text-center text-slate-500 py-16 glass-panel flex flex-col items-center justify-center gap-3">
+        <Trophy size={48} className="text-slate-600 dark:text-slate-400 opacity-40 animate-pulse" />
+        <p className="text-base font-semibold">対局データがありません。</p>
+        <p className="text-xs text-slate-400">対局履歴を登録すると、ここに記録室（ランキングと連続記録）が表示されます。</p>
+      </div>
+    );
+  }
+
   const getRankBadgeStyle = (index: number) => {
     switch (index) {
       case 0:
-        return 'bg-gradient-to-br from-yellow-300 via-amber-400 to-yellow-600 text-amber-950 shadow-lg shadow-yellow-500/20 ring-2 ring-yellow-400/40';
+        return 'bg-amber-400 text-amber-950';
       case 1:
-        return 'bg-gradient-to-br from-slate-200 via-slate-300 to-slate-500 text-slate-900 shadow-lg shadow-slate-400/20 ring-2 ring-slate-300/40';
+        return 'bg-slate-300 text-slate-900';
       case 2:
-        return 'bg-gradient-to-br from-amber-600 via-amber-700 to-amber-900 text-amber-50 shadow-lg shadow-amber-800/20 ring-2 ring-amber-700/40';
+        return 'bg-amber-700 text-amber-50';
       default:
-        return 'bg-slate-700 text-slate-200';
+        return 'bg-slate-600 text-white';
     }
   };
 
-  const getRankIcon = (index: number) => {
-    if (index === 0) return <Trophy size={16} className="animate-bounce" />;
-    return <Award size={16} />;
-  };
-
+  const getRankIcon = (index: number) => (index === 0 ? <Trophy size={14} /> : <Award size={14} />);
   const unitLabel = timeUnit === 'day' ? '日' : timeUnit === 'week' ? '週' : '月';
 
+  const streakCards = [
+    { label: '最大連勝', value: consecutiveStats.wins.maxCount, unit: '連勝', range: formatRange(consecutiveStats.wins.maxStart, consecutiveStats.wins.maxEnd), color: 'text-orange-600 dark:text-orange-400', iconBg: 'bg-orange-500/10 text-orange-600 dark:text-orange-400', icon: <Flame size={16} /> },
+    { label: '最大連対', value: consecutiveStats.rentai.maxCount, unit: '連続', range: formatRange(consecutiveStats.rentai.maxStart, consecutiveStats.rentai.maxEnd), color: 'text-emerald-600 dark:text-emerald-400', iconBg: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400', icon: <Sparkles size={16} /> },
+    { label: '避ラス', value: consecutiveStats.avoidLast.maxCount, unit: '戦', range: formatRange(consecutiveStats.avoidLast.maxStart, consecutiveStats.avoidLast.maxEnd), color: 'text-cyan-600 dark:text-cyan-400', iconBg: 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400', icon: <ShieldCheck size={16} /> },
+    { label: '連続ラス', value: consecutiveStats.consecutiveLasts.maxCount, unit: '連続', range: formatRange(consecutiveStats.consecutiveLasts.maxStart, consecutiveStats.consecutiveLasts.maxEnd), color: 'text-rose-600 dark:text-rose-400', iconBg: 'bg-rose-500/10 text-rose-600 dark:text-rose-400', icon: <Skull size={16} /> },
+    { label: '逆連対', value: consecutiveStats.gyakuRentai.maxCount, unit: '連続', range: formatRange(consecutiveStats.gyakuRentai.maxStart, consecutiveStats.gyakuRentai.maxEnd), color: 'text-purple-600 dark:text-purple-400', iconBg: 'bg-purple-500/10 text-purple-600 dark:text-purple-400', icon: <TrendingDown size={16} /> },
+    { label: '避トップ', value: consecutiveStats.noTop.maxCount, unit: '戦', range: formatRange(consecutiveStats.noTop.maxStart, consecutiveStats.noTop.maxEnd), color: 'text-amber-600 dark:text-amber-400', iconBg: 'bg-amber-500/10 text-amber-600 dark:text-amber-400', icon: <Hourglass size={16} /> },
+  ];
+
+  const milestoneCards = [
+    { label: '最高レーティング', value: milestoneStats.maxRating !== null ? `R${milestoneStats.maxRating}` : '-', date: milestoneStats.maxRatingDate, color: 'text-emerald-600 dark:text-emerald-400', iconBg: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400', icon: <Star size={14} /> },
+    { label: '最低レーティング', value: milestoneStats.minRating !== null ? `R${milestoneStats.minRating}` : '-', date: milestoneStats.minRatingDate, color: 'text-rose-600 dark:text-rose-400', iconBg: 'bg-rose-500/10 text-rose-600 dark:text-rose-400', icon: <ChevronDown size={14} /> },
+    { label: '最大段位PT', value: milestoneStats.maxDanLabel || '-', date: milestoneStats.maxDanDate, color: 'text-indigo-600 dark:text-indigo-400', iconBg: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400', icon: <ChevronUp size={14} /> },
+    { label: '最小段位PT', value: milestoneStats.minDanLabel || '-', date: milestoneStats.minDanDate, color: 'text-purple-600 dark:text-purple-400', iconBg: 'bg-purple-500/10 text-purple-600 dark:text-purple-400', icon: <TrendingDown size={14} /> },
+  ];
+
   return (
-    <div className="space-y-8">
-      {/* ==================== ① 通算連続記録ボード ==================== */}
-      <div>
-        <h3 className="text-sm font-bold text-slate-400 mb-4 flex items-center gap-1.5 uppercase tracking-wider">
-          <Trophy size={16} className="text-indigo-400" /> 通算連続記録
+    <div className="space-y-6">
+      {/* ① 通算連続記録 */}
+      <div className="space-y-3">
+        <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5 uppercase tracking-wider">
+          <Trophy size={14} className="text-indigo-500 dark:text-indigo-400" /> 通算連続記録
         </h3>
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-          
-          {/* 1. 最大連勝 */}
-          <div className="glass-panel p-4 flex flex-col justify-between border-orange-500/10 hover:border-orange-500/30 transition-all duration-300 bg-gradient-to-b from-white/90 to-orange-50/[0.01] dark:from-slate-900/50 dark:to-orange-950/[0.005]">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[10px] text-slate-400 font-semibold tracking-wider mb-1">最大連勝</p>
-                <p className="text-xl md:text-2xl font-black text-orange-500 tracking-tight truncate">
-                  {consecutiveStats.wins.maxCount}<span className="text-xs font-bold ml-0.5">連勝</span>
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          {streakCards.map((c) => (
+            <div
+              key={c.label}
+              className="rounded-xl p-3 bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60 flex flex-col justify-between"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold">{c.label}</p>
+                  <p className={`mt-1 text-xl font-extrabold tabular-nums leading-none ${c.color}`}>
+                    {c.value}
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 ml-0.5">{c.unit}</span>
+                  </p>
+                </div>
+                <div className={`p-2 rounded-lg shrink-0 ${c.iconBg}`}>{c.icon}</div>
+              </div>
+              {c.value > 0 && c.range && (
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-700/50 leading-tight tabular-nums">
+                  {c.range}
                 </p>
-              </div>
-              <div className="p-2.5 rounded-xl bg-orange-500/10 text-orange-500 shrink-0">
-                <Flame size={18} className="animate-pulse" />
-              </div>
+              )}
             </div>
-            {consecutiveStats.wins.maxCount > 0 && (
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-2 font-medium border-t border-slate-200 dark:border-slate-800/40 pt-1.5 leading-tight">
-                {formatRange(consecutiveStats.wins.maxStart, consecutiveStats.wins.maxEnd)}
-              </p>
-            )}
-          </div>
-
-          {/* 2. 最大連対 */}
-          <div className="glass-panel p-4 flex flex-col justify-between border-emerald-500/10 hover:border-emerald-500/30 transition-all duration-300 bg-gradient-to-b from-white/90 to-emerald-50/[0.01] dark:from-slate-900/50 dark:to-emerald-950/[0.005]">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[10px] text-slate-400 font-semibold tracking-wider mb-1">最大連対</p>
-                <p className="text-xl md:text-2xl font-black text-emerald-500 tracking-tight truncate">
-                  {consecutiveStats.rentai.maxCount}<span className="text-xs font-bold ml-0.5">連続</span>
-                </p>
-              </div>
-              <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-500 shrink-0">
-                <Sparkles size={18} />
-              </div>
-            </div>
-            {consecutiveStats.rentai.maxCount > 0 && (
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-2 font-medium border-t border-slate-200 dark:border-slate-800/40 pt-1.5 leading-tight">
-                {formatRange(consecutiveStats.rentai.maxStart, consecutiveStats.rentai.maxEnd)}
-              </p>
-            )}
-          </div>
-
-          {/* 3. 避ラス連続数（ラス抜き） */}
-          <div className="glass-panel p-4 flex flex-col justify-between border-cyan-500/10 hover:border-cyan-500/30 transition-all duration-300 bg-gradient-to-b from-white/90 to-cyan-50/[0.01] dark:from-slate-900/50 dark:to-cyan-950/[0.005]">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[10px] text-slate-400 font-semibold tracking-wider mb-1">避ラス（ラス抜き）</p>
-                <p className="text-xl md:text-2xl font-black text-cyan-500 tracking-tight truncate">
-                  {consecutiveStats.avoidLast.maxCount}<span className="text-xs font-bold ml-0.5">戦</span>
-                </p>
-              </div>
-              <div className="p-2.5 rounded-xl bg-cyan-500/10 text-cyan-500 shrink-0">
-                <ShieldCheck size={18} />
-              </div>
-            </div>
-            {consecutiveStats.avoidLast.maxCount > 0 && (
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-2 font-medium border-t border-slate-200 dark:border-slate-800/40 pt-1.5 leading-tight">
-                {formatRange(consecutiveStats.avoidLast.maxStart, consecutiveStats.avoidLast.maxEnd)}
-              </p>
-            )}
-          </div>
-
-          {/* 4. 最大ラス連 */}
-          <div className="glass-panel p-4 flex flex-col justify-between border-rose-500/10 hover:border-rose-500/30 transition-all duration-300 bg-gradient-to-b from-white/90 to-rose-50/[0.01] dark:from-slate-900/50 dark:to-rose-950/[0.005]">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[10px] text-slate-400 font-semibold tracking-wider mb-1">最大ラス連</p>
-                <p className="text-xl md:text-2xl font-black text-rose-500 tracking-tight truncate">
-                  {consecutiveStats.consecutiveLasts.maxCount}<span className="text-xs font-bold ml-0.5">連ラス</span>
-                </p>
-              </div>
-              <div className="p-2.5 rounded-xl bg-rose-500/10 text-rose-500 shrink-0">
-                <Skull size={18} />
-              </div>
-            </div>
-            {consecutiveStats.consecutiveLasts.maxCount > 0 && (
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-2 font-medium border-t border-slate-200 dark:border-slate-800/40 pt-1.5 leading-tight">
-                {formatRange(consecutiveStats.consecutiveLasts.maxStart, consecutiveStats.consecutiveLasts.maxEnd)}
-              </p>
-            )}
-          </div>
-
-          {/* 5. 連続逆連対 */}
-          <div className="glass-panel p-4 flex flex-col justify-between border-violet-500/10 hover:border-violet-500/30 transition-all duration-300 bg-gradient-to-b from-white/90 to-violet-50/[0.01] dark:from-slate-900/50 dark:to-violet-950/[0.005]">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[10px] text-slate-400 font-semibold tracking-wider mb-1">連続逆連対</p>
-                <p className="text-xl md:text-2xl font-black text-violet-500 tracking-tight truncate">
-                  {consecutiveStats.gyakuRentai.maxCount}<span className="text-xs font-bold ml-0.5">連続</span>
-                </p>
-              </div>
-              <div className="p-2.5 rounded-xl bg-violet-500/10 text-violet-500 shrink-0">
-                <TrendingDown size={18} />
-              </div>
-            </div>
-            {consecutiveStats.gyakuRentai.maxCount > 0 && (
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-2 font-medium border-t border-slate-200 dark:border-slate-800/40 pt-1.5 leading-tight">
-                {formatRange(consecutiveStats.gyakuRentai.maxStart, consecutiveStats.gyakuRentai.maxEnd)}
-              </p>
-            )}
-          </div>
-
-          {/* 6. 連続トップなし（トップ抜き） */}
-          <div className="glass-panel p-4 flex flex-col justify-between border-amber-500/10 hover:border-amber-500/30 transition-all duration-300 bg-gradient-to-b from-white/90 to-amber-50/[0.01] dark:from-slate-900/50 dark:to-amber-950/[0.005]">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[10px] text-slate-400 font-semibold tracking-wider mb-1">避トップ（トップ抜き）</p>
-                <p className="text-xl md:text-2xl font-black text-amber-500 tracking-tight truncate">
-                  {consecutiveStats.noTop.maxCount}<span className="text-xs font-bold ml-0.5">戦</span>
-                </p>
-              </div>
-              <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-500 shrink-0">
-                <Hourglass size={18} />
-              </div>
-            </div>
-            {consecutiveStats.noTop.maxCount > 0 && (
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-2 font-medium border-t border-slate-200 dark:border-slate-800/40 pt-1.5 leading-tight">
-                {formatRange(consecutiveStats.noTop.maxStart, consecutiveStats.noTop.maxEnd)}
-              </p>
-            )}
-          </div>
-
+          ))}
         </div>
       </div>
 
-      {/* ==================== ② マイルストーン記録 ==================== */}
-      <div>
-        <h3 className="text-sm font-bold text-slate-400 mb-4 flex items-center gap-1.5 uppercase tracking-wider">
-          <Zap size={16} className="text-yellow-400" /> マイルストーン記録
+      {/* ② マイルストーン記録 */}
+      <div className="space-y-3">
+        <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5 uppercase tracking-wider">
+          <Zap size={14} className="text-amber-500 dark:text-amber-400" /> マイルストーン記録
         </h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-
-          {/* 最高レーティング */}
-          <div className="glass-panel p-4 flex flex-col gap-2 border-yellow-500/10 hover:border-yellow-500/30 transition-all duration-300">
-            <div className="flex items-center justify-between">
-              <p className="text-[10px] text-slate-400 font-semibold tracking-wider">最高レーティング</p>
-              <div className="p-1.5 rounded-lg bg-yellow-500/10 text-yellow-500">
-                <Star size={14} />
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          {milestoneCards.map((m) => (
+            <div
+              key={m.label}
+              className="rounded-xl p-3 bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60 flex flex-col justify-between gap-1.5"
+            >
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-semibold">{m.label}</p>
+                <div className={`p-1.5 rounded-lg ${m.iconBg}`}>{m.icon}</div>
               </div>
+              <p className={`text-xl font-extrabold tabular-nums leading-tight ${m.color}`}>{m.value}</p>
+              {m.date && (
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-200/70 dark:border-slate-700/50 tabular-nums">
+                  {formatDateTime(m.date)}
+                </p>
+              )}
             </div>
-            <p className="text-2xl font-black text-yellow-500 tracking-tight">
-              {milestoneStats.maxRating !== null ? `R${milestoneStats.maxRating}` : '-'}
-            </p>
-            {milestoneStats.maxRatingDate && (
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium border-t border-slate-200 dark:border-slate-800/40 pt-1.5">
-                {formatDateTime(milestoneStats.maxRatingDate)}
-              </p>
-            )}
-          </div>
-
-          {/* 最低レーティング */}
-          <div className="glass-panel p-4 flex flex-col gap-2 border-slate-500/10 hover:border-slate-500/30 transition-all duration-300">
-            <div className="flex items-center justify-between">
-              <p className="text-[10px] text-slate-400 font-semibold tracking-wider">最低レーティング</p>
-              <div className="p-1.5 rounded-lg bg-slate-500/10 text-slate-400">
-                <ChevronDown size={14} />
-              </div>
-            </div>
-            <p className="text-2xl font-black text-slate-400 tracking-tight">
-              {milestoneStats.minRating !== null ? `R${milestoneStats.minRating}` : '-'}
-            </p>
-            {milestoneStats.minRatingDate && (
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium border-t border-slate-200 dark:border-slate-800/40 pt-1.5">
-                {formatDateTime(milestoneStats.minRatingDate)}
-              </p>
-            )}
-          </div>
-
-          {/* 最大段位PT */}
-          <div className="glass-panel p-4 flex flex-col gap-2 border-indigo-500/10 hover:border-indigo-500/30 transition-all duration-300">
-            <div className="flex items-center justify-between">
-              <p className="text-[10px] text-slate-400 font-semibold tracking-wider">最大段位PT</p>
-              <div className="p-1.5 rounded-lg bg-indigo-500/10 text-indigo-400">
-                <ChevronUp size={14} />
-              </div>
-            </div>
-            <p className="text-xl font-black text-indigo-400 tracking-tight leading-tight">
-              {milestoneStats.maxDanLabel || '-'}
-            </p>
-            {milestoneStats.maxDanDate && (
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium border-t border-slate-200 dark:border-slate-800/40 pt-1.5">
-                {formatDateTime(milestoneStats.maxDanDate)}
-              </p>
-            )}
-          </div>
-
-          {/* 最小段位PT */}
-          <div className="glass-panel p-4 flex flex-col gap-2 border-fuchsia-500/10 hover:border-fuchsia-500/30 transition-all duration-300">
-            <div className="flex items-center justify-between">
-              <p className="text-[10px] text-slate-400 font-semibold tracking-wider">最小段位PT</p>
-              <div className="p-1.5 rounded-lg bg-fuchsia-500/10 text-fuchsia-400">
-                <TrendingDown size={14} />
-              </div>
-            </div>
-            <p className="text-xl font-black text-fuchsia-400 tracking-tight leading-tight">
-              {milestoneStats.minDanLabel || '-'}
-            </p>
-            {milestoneStats.minDanDate && (
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium border-t border-slate-200 dark:border-slate-800/40 pt-1.5">
-                {formatDateTime(milestoneStats.minDanDate)}
-              </p>
-            )}
-          </div>
-
+          ))}
         </div>
       </div>
 
-      {/* ==================== ③ 期間別ポイントランキング ==================== */}
-      <div>
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-4">
-          <h3 className="text-sm font-bold text-slate-400 flex items-center gap-1.5 uppercase tracking-wider">
-            <Calendar size={16} className="text-indigo-400" /> 期間別ポイントランキング
+      {/* ③ 期間別ポイントランキング */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+          <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5 uppercase tracking-wider">
+            <Calendar size={14} className="text-indigo-500 dark:text-indigo-400" /> 期間別ポイントランキング
           </h3>
-          
-          {/* 期間選択セグメントコントロール */}
-          <div className="inline-flex p-0.5 rounded-xl bg-slate-200 dark:bg-slate-900/80 border border-slate-300 dark:border-slate-800/60 shadow-inner">
+          <div className="inline-flex bg-slate-200/80 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-300/60 dark:border-slate-700/60">
             {(['day', 'week', 'month'] as const).map((unit) => (
               <button
                 key={unit}
                 onClick={() => setTimeUnit(unit)}
-                className={`px-4 py-1.5 rounded-lg text-[10px] font-bold transition-all duration-200 ${
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
                   timeUnit === unit
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
                 {unit === 'day' ? '日別' : unit === 'week' ? '週別' : '月別'}
@@ -577,64 +408,47 @@ export default function RecordsRoom({ records }: Props) {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* === 左カラム: 栄光の記録 (最高獲得ポイント) === */}
-          <div className="glass-panel p-6 border-emerald-500/10 bg-gradient-to-b from-white/90 to-emerald-50/[0.02] dark:from-slate-900/50 dark:to-emerald-950/[0.01]">
-            <div className="flex items-center gap-2.5 border-b border-emerald-500/20 pb-4 mb-6">
-              <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-500">
-                <TrendingUp size={20} />
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* 栄光の記録 */}
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-950/70 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 flex items-center gap-2.5">
+              <div className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                <TrendingUp size={16} />
               </div>
               <div>
-                <h4 className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
-                  栄光の記録 <Sparkles size={14} className="text-yellow-500" />
-                </h4>
-                <p className="text-[10px] text-slate-400 font-medium">1{unitLabel}あたりの最高獲得ポイントのトップ3</p>
+                <h4 className="text-xs font-extrabold text-emerald-700 dark:text-emerald-400">栄光の記録（最高獲得Pt）</h4>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">1{unitLabel}あたりのトップ3</p>
               </div>
             </div>
-
-            <div className="space-y-4">
+            <div className="divide-y divide-slate-200/70 dark:divide-slate-800/60">
               {best.length === 0 ? (
-                <div className="text-center py-12 text-slate-500 text-xs">
+                <div className="text-center py-10 text-slate-500 dark:text-slate-400 text-xs">
                   プラスポイントの記録がまだありません。
                 </div>
               ) : (
                 best.map((item, index) => (
-                  <div
-                    key={item.key}
-                    className="relative group p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/40 dark:bg-slate-950/20 hover:border-emerald-500/30 hover:shadow-[0_0_15px_rgba(16,185,129,0.1)] transition-all duration-300"
-                  >
-                    <div className="flex items-center justify-between gap-4">
-                      {/* 左側: 順位バッジ + 日付 */}
-                      <div className="flex items-center gap-3">
-                        <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs ${getRankBadgeStyle(index)}`}>
-                          {getRankIcon(index)}
-                        </div>
-                        <div>
-                          <div className="text-sm font-extrabold text-slate-200 flex items-center gap-1.5">
-                            <Calendar size={13} className="text-slate-400 shrink-0" />
-                            <span>{item.label}</span>
-                          </div>
-                          <div className="flex items-center gap-2 mt-1">
-                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800/80 px-1.5 py-0.5 rounded">
-                              <Gamepad2 size={10} />
-                              {item.count}対局
-                            </span>
-                            <span className="text-[10px] font-semibold text-slate-400">
-                              平均順位: <span className="font-bold text-slate-300">{item.avgRank.toFixed(2)}</span>
-                            </span>
-                          </div>
+                  <div key={item.key} className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${getRankBadgeStyle(index)}`}>
+                        {getRankIcon(index)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-slate-800 dark:text-slate-100 truncate">{item.label}</div>
+                        <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          <span className="inline-flex items-center gap-0.5">
+                            <Gamepad2 size={11} />
+                            {item.count}戦
+                          </span>
+                          <span>平順 {item.avgRank.toFixed(2)}</span>
                         </div>
                       </div>
-
-                      {/* 右側: 獲得ポイント & 内訳 */}
-                      <div className="text-right shrink-0">
-                        <div className="text-lg md:text-xl font-black text-emerald-500 tracking-tight">
-                          +{item.totalPt}
-                          <span className="text-xs font-bold ml-0.5">pt</span>
-                        </div>
-                        <div className="text-[10px] font-mono font-bold text-slate-500 mt-0.5 tracking-wider">
-                          [{item.ranks.join('-')}]
-                        </div>
+                    </div>
+                    <div className="text-right shrink-0 tabular-nums">
+                      <div className="text-base font-extrabold text-emerald-600 dark:text-emerald-400">
+                        +{item.totalPt}<span className="text-[11px] font-semibold ml-0.5">pt</span>
+                      </div>
+                      <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        [{item.ranks.join('-')}]
                       </div>
                     </div>
                   </div>
@@ -643,63 +457,47 @@ export default function RecordsRoom({ records }: Props) {
             </div>
           </div>
 
-          {/* === 右カラム: 試練の記録 (最大喪失ポイント) === */}
-          <div className="glass-panel p-6 border-rose-500/10 bg-gradient-to-b from-white/90 to-rose-50/[0.02] dark:from-slate-900/50 dark:to-rose-950/[0.01]">
-            <div className="flex items-center gap-2.5 border-b border-rose-500/20 pb-4 mb-6">
-              <div className="p-2 rounded-xl bg-rose-500/10 text-rose-500">
-                <TrendingDown size={20} />
+          {/* 試練の記録 */}
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-950/70 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 flex items-center gap-2.5">
+              <div className="p-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                <TrendingDown size={16} />
               </div>
               <div>
-                <h4 className="text-sm font-extrabold text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
-                  試練の記録 <Frown size={14} className="text-rose-400" />
-                </h4>
-                <p className="text-[10px] text-slate-400 font-medium">1{unitLabel}あたりの最大喪失ポイントのトップ3</p>
+                <h4 className="text-xs font-extrabold text-rose-700 dark:text-rose-400">試練の記録（最大喪失Pt）</h4>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">1{unitLabel}あたりのワースト3</p>
               </div>
             </div>
-
-            <div className="space-y-4">
+            <div className="divide-y divide-slate-200/70 dark:divide-slate-800/60">
               {worst.length === 0 ? (
-                <div className="text-center py-12 text-slate-500 text-xs">
-                  マイナスポイントの記録がありません（素晴らしい成績です！）。
+                <div className="text-center py-10 text-slate-500 dark:text-slate-400 text-xs flex items-center justify-center gap-1.5">
+                  <Frown size={14} className="text-slate-400" />
+                  <span>マイナスポイントの記録がありません。</span>
                 </div>
               ) : (
                 worst.map((item, index) => (
-                  <div
-                    key={item.key}
-                    className="relative group p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/40 dark:bg-slate-950/20 hover:border-rose-500/30 hover:shadow-[0_0_15px_rgba(244,63,94,0.1)] transition-all duration-300"
-                  >
-                    <div className="flex items-center justify-between gap-4">
-                      {/* 左側: 順位バッジ + 日付 */}
-                      <div className="flex items-center gap-3">
-                        <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs bg-slate-800 text-rose-400 shadow-md ring-2 ring-rose-500/20`}>
-                          <span className="font-black font-mono">#{index + 1}</span>
-                        </div>
-                        <div>
-                          <div className="text-sm font-extrabold text-slate-200 flex items-center gap-1.5">
-                            <Calendar size={13} className="text-slate-400 shrink-0" />
-                            <span>{item.label}</span>
-                          </div>
-                          <div className="flex items-center gap-2 mt-1">
-                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800/80 px-1.5 py-0.5 rounded">
-                              <Gamepad2 size={10} />
-                              {item.count}対局
-                            </span>
-                            <span className="text-[10px] font-semibold text-slate-400">
-                              平均順位: <span className="font-bold text-slate-300">{item.avgRank.toFixed(2)}</span>
-                            </span>
-                          </div>
+                  <div key={item.key} className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${getRankBadgeStyle(index)}`}>
+                        {getRankIcon(index)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-slate-800 dark:text-slate-100 truncate">{item.label}</div>
+                        <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          <span className="inline-flex items-center gap-0.5">
+                            <Gamepad2 size={11} />
+                            {item.count}戦
+                          </span>
+                          <span>平順 {item.avgRank.toFixed(2)}</span>
                         </div>
                       </div>
-
-                      {/* 右側: 喪失ポイント & 内訳 */}
-                      <div className="text-right shrink-0">
-                        <div className="text-lg md:text-xl font-black text-rose-500 tracking-tight">
-                          {item.totalPt}
-                          <span className="text-xs font-bold ml-0.5">pt</span>
-                        </div>
-                        <div className="text-[10px] font-mono font-bold text-slate-500 mt-0.5 tracking-wider">
-                          [{item.ranks.join('-')}]
-                        </div>
+                    </div>
+                    <div className="text-right shrink-0 tabular-nums">
+                      <div className="text-base font-extrabold text-rose-600 dark:text-rose-400">
+                        {item.totalPt}<span className="text-[11px] font-semibold ml-0.5">pt</span>
+                      </div>
+                      <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        [{item.ranks.join('-')}]
                       </div>
                     </div>
                   </div>
@@ -711,4 +509,6 @@ export default function RecordsRoom({ records }: Props) {
       </div>
     </div>
   );
-}
+});
+
+export default RecordsRoom;

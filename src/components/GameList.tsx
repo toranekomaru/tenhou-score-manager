@@ -1,328 +1,594 @@
-import { useState, useRef, useEffect } from 'react';
-import { GameRecord, AiEvaluation, AI_EVALUATION_OPTIONS } from '../types';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { GameRecord, Rank, Room, Rule } from '../types';
 import { db } from '../db/db';
-import { Trash2, Pencil, Check, X } from 'lucide-react';
+import {
+  Trash2,
+  Pencil,
+  Check,
+  X,
+  RotateCcw,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+} from 'lucide-react';
 
 interface Props {
   records: GameRecord[];
 }
 
-export default function GameList({ records }: Props) {
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [editingRating, setEditingRating] = useState<string>('');
-  const [editingAiId, setEditingAiId] = useState<number | null>(null);
-  const [editingAiScoreId, setEditingAiScoreId] = useState<number | null>(null);
-  const [editingAiScore, setEditingAiScore] = useState<string>('');
-  const [editingMemoId, setEditingMemoId] = useState<number | null>(null);
-  const [editingMemoText, setEditingMemoText] = useState<string>('');
-  const memoTextareaRef = useRef<HTMLTextAreaElement>(null);
+type TableFilter = 'all' | '鳳東' | '鳳南' | '特南' | '特東';
+type TableCode = '鳳東' | '鳳南' | '特南' | '特東';
+type RankFilter = 'all' | 1 | 2 | 3 | 4;
+
+interface EditPayload {
+  date: string;
+  room: Room;
+  rule: Rule;
+  rank: Rank;
+  rating: number;
+}
+
+interface GameRowProps {
+  record: GameRecord;
+  isOdd: boolean;
+  isEditing: boolean;
+  onStartEdit: (id: number) => void;
+  onCancelEdit: () => void;
+  onSaveEdit: (id: number, payload: EditPayload) => void;
+  onDelete: (id?: number) => void;
+}
+
+const RANK_BADGE: Record<number, string> = {
+  1: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+  2: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
+  3: 'bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30',
+  4: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
+};
+
+const RANK_ACTIVE_CLASS: Record<Rank, string> = {
+  1: 'bg-emerald-500/20 border-emerald-500 text-emerald-700 dark:text-emerald-300',
+  2: 'bg-amber-500/20 border-amber-500 text-amber-700 dark:text-amber-300',
+  3: 'bg-purple-500/20 border-purple-500 text-purple-700 dark:text-purple-300',
+  4: 'bg-rose-500/20 border-rose-500 text-rose-700 dark:text-rose-300',
+};
+
+function toTableCode(room: Room, rule: Rule): TableCode {
+  if (room === '鳳凰卓') return rule === '東風' ? '鳳東' : '鳳南';
+  return rule === '東風' ? '特東' : '特南';
+}
+
+function fromTableCode(code: TableCode): { room: Room; rule: Rule } {
+  switch (code) {
+    case '鳳東':
+      return { room: '鳳凰卓', rule: '東風' };
+    case '鳳南':
+      return { room: '鳳凰卓', rule: '東南' };
+    case '特東':
+      return { room: '特上卓', rule: '東風' };
+    case '特南':
+      return { room: '特上卓', rule: '東南' };
+  }
+}
+
+function toDatetimeLocalValue(dateStr: string): string {
+  const normalized = dateStr.trim().replace(' ', 'T');
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/.exec(normalized);
+  if (match) return match[1];
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return '';
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}T${hh}:${mi}`;
+}
+
+const GameRow = React.memo(function GameRow({
+  record: r,
+  isOdd,
+  isEditing,
+  onStartEdit,
+  onCancelEdit,
+  onSaveEdit,
+  onDelete,
+}: GameRowProps) {
+  const [draftDate, setDraftDate] = useState('');
+  const [draftTable, setDraftTable] = useState<TableCode>('鳳南');
+  const [draftRank, setDraftRank] = useState<Rank>(1);
+  const [draftRating, setDraftRating] = useState('');
+  const ratingInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (editingMemoId !== null && memoTextareaRef.current) {
-      memoTextareaRef.current.focus();
-      const len = memoTextareaRef.current.value.length;
-      memoTextareaRef.current.setSelectionRange(len, len);
+    if (isEditing) {
+      setDraftDate(toDatetimeLocalValue(r.date));
+      setDraftTable(toTableCode(r.room, r.rule));
+      setDraftRank(r.rank);
+      setDraftRating(r.rating?.toString() ?? '');
+      setTimeout(() => ratingInputRef.current?.focus(), 0);
     }
-  }, [editingMemoId]);
+  }, [isEditing, r.date, r.room, r.rule, r.rank, r.rating]);
 
-  const handleDelete = async (id?: number) => {
-    if (!id) return;
-    if (window.confirm('この対局履歴を削除してよろしいですか？\n※以降の段位履歴は自動的に再計算されます。')) {
-      await db.gameRecords.delete(id);
+  const tableLabel = toTableCode(r.room, r.rule);
+  const tableBadgeClass =
+    tableLabel === '鳳東'
+      ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20'
+      : tableLabel === '鳳南'
+      ? 'bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-500/20'
+      : tableLabel === '特南'
+      ? 'bg-teal-500/10 text-teal-700 dark:text-teal-300 border-teal-500/20'
+      : 'bg-orange-500/10 text-orange-700 dark:text-orange-300 border-orange-500/20';
+
+  const formattedDate = useMemo(() => {
+    const d = new Date(r.date);
+    if (isNaN(d.getTime())) return r.date;
+    const yy = String(d.getFullYear()).slice(-2);
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    return `${yy}/${mm}/${dd} ${hh}:${mi}`;
+  }, [r.date]);
+
+  const parsedRating = parseFloat(draftRating);
+  const isDraftValid = draftDate.trim() !== '' && !isNaN(parsedRating) && parsedRating >= 0 && parsedRating <= 3000;
+
+  const commitEdit = () => {
+    if (!isDraftValid || r.id === undefined) return;
+    const { room, rule } = fromTableCode(draftTable);
+    onSaveEdit(r.id, {
+      date: draftDate,
+      room,
+      rule,
+      rank: draftRank,
+      rating: parsedRating,
+    });
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitEdit();
+    } else if (e.key === 'Escape') {
+      onCancelEdit();
     }
   };
 
-  const handleSaveRating = async (id: number, valueStr: string) => {
-    const value = parseInt(valueStr, 10);
-    if (isNaN(value)) { setEditingId(null); return; }
-    const record = records.find(r => r.id === id);
-    if (record && record.rating !== value) {
-      await db.gameRecords.update(id, { rating: value });
-    }
-    setEditingId(null);
-  };
-
-  const handleSaveAiEvaluation = async (id: number, value: AiEvaluation | '') => {
-    await db.gameRecords.update(id, { aiEvaluation: value || undefined });
-    setEditingAiId(null);
-  };
-
-  const handleSaveAiScore = async (id: number, valueStr: string) => {
-    const value = parseFloat(valueStr);
-    if (isNaN(value)) {
-      await db.gameRecords.update(id, { aiScore: undefined });
-    } else {
-      await db.gameRecords.update(id, { aiScore: value });
-    }
-    setEditingAiScoreId(null);
-  };
-
-  const handleStartEditMemo = (r: GameRecord) => {
-    if (!r.id) return;
-    setEditingMemoId(r.id);
-    setEditingMemoText(r.memo ?? '');
-  };
-
-  const handleSaveMemo = async (id: number) => {
-    const trimmed = editingMemoText.trim();
-    await db.gameRecords.update(id, { memo: trimmed || undefined });
-    setEditingMemoId(null);
-  };
-
-  const handleDeleteMemo = async (id: number) => {
-    await db.gameRecords.update(id, { memo: undefined });
-    setEditingMemoId(null);
-  };
-
-  const reversedRecords = [...records].reverse();
-
-  if (records.length === 0) {
-    return <div className="text-center py-10 text-slate-500">対局履歴がありません。</div>;
+  if (isEditing) {
+    return (
+      <tr className="bg-indigo-50/70 dark:bg-indigo-500/10" onKeyDown={handleKeyDown}>
+        <td className="px-3 py-2 text-center text-xs font-bold text-indigo-600 dark:text-indigo-300 tabular-nums">
+          {r.gameIndex}
+        </td>
+        <td className="px-2 py-2">
+          <input
+            type="datetime-local"
+            value={draftDate}
+            onChange={(e) => setDraftDate(e.target.value)}
+            aria-label="日時"
+            className="w-40 px-2 py-1 rounded-lg text-xs font-semibold tabular-nums bg-white dark:bg-slate-800 border border-indigo-400/70 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+          />
+        </td>
+        <td className="px-2 py-2 text-center">
+          <select
+            value={draftTable}
+            onChange={(e) => setDraftTable(e.target.value as TableCode)}
+            aria-label="卓"
+            className="px-1.5 py-1 rounded-lg text-xs font-bold bg-white dark:bg-slate-800 border border-indigo-400/70 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+          >
+            <option value="鳳東">鳳東</option>
+            <option value="鳳南">鳳南</option>
+            <option value="特東">特東</option>
+            <option value="特南">特南</option>
+          </select>
+        </td>
+        <td className="px-2 py-2 text-center">
+          <div className="inline-flex gap-0.5">
+            {([1, 2, 3, 4] as Rank[]).map((rk) => (
+              <button
+                key={rk}
+                type="button"
+                onClick={() => setDraftRank(rk)}
+                className={`w-6 h-6 rounded-md text-xs font-extrabold border transition-all ${
+                  draftRank === rk
+                    ? RANK_ACTIVE_CLASS[rk]
+                    : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {rk}
+              </button>
+            ))}
+          </div>
+        </td>
+        <td className="px-3 py-2 text-right text-[11px] text-slate-400 italic">再計算</td>
+        <td className="px-3 py-2 text-center text-[11px] text-slate-400 italic">自動再計算</td>
+        <td className="px-2 py-2 text-center">
+          <input
+            ref={ratingInputRef}
+            type="number"
+            step="0.1"
+            min={0}
+            max={3000}
+            value={draftRating}
+            onChange={(e) => setDraftRating(e.target.value)}
+            aria-label="レート"
+            className="w-20 px-2 py-1 text-right rounded-lg text-xs font-bold tabular-nums bg-white dark:bg-slate-800 border border-indigo-400/70 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+          />
+        </td>
+        <td className="px-2 py-2 text-center">
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={commitEdit}
+              disabled={!isDraftValid}
+              className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-40 transition-colors"
+              title="保存 (Enter)"
+              aria-label="保存"
+            >
+              <Check size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={onCancelEdit}
+              className="p-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 transition-colors"
+              title="キャンセル (Esc)"
+              aria-label="キャンセル"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </td>
+      </tr>
+    );
   }
 
+  const delta = r.delta ?? 0;
+  const ratingDelta = r.ratingDelta ?? 0;
+
   return (
-    <div className="overflow-x-auto rounded-xl border border-slate-700/50">
-      <table className="w-full text-sm text-left whitespace-nowrap">
-        <thead className="text-xs uppercase bg-slate-800/80 text-slate-400 border-b border-slate-700/50">
-          <tr>
-            <th className="px-2 py-3 font-semibold w-10 text-center">No.</th>
-            <th className="px-2 py-3 font-semibold text-left">日時</th>
-            <th className="px-2 py-3 font-semibold text-left">卓</th>
-            <th className="px-2 py-3 font-semibold text-center">順位</th>
-            <th className="px-2 py-3 font-semibold text-right">±Pt</th>
-            <th className="px-2 py-3 font-semibold text-center">段位PT</th>
-            <th className="px-2 py-3 font-semibold text-center w-24">
-              <div className="flex items-center justify-center gap-1">
-                <span>R</span>
-                <div className="w-[11px] opacity-0 pointer-events-none"></div>
-              </div>
-            </th>
-            <th className="px-2 py-3 font-semibold text-center min-w-[120px]">
-              <div className="flex items-center justify-center gap-1">
-                <span>AI</span>
-                <div className="w-[11px] opacity-0 pointer-events-none"></div>
-              </div>
-            </th>
-            <th className="px-2 py-3 font-semibold text-center min-w-[80px]">
-              <div className="flex items-center justify-center gap-1">
-                <span>ｽｺｱ</span>
-                <div className="w-[11px] opacity-0 pointer-events-none"></div>
-              </div>
-            </th>
-            <th className="px-2 py-3 font-semibold text-left min-w-[120px]">メモ</th>
-            <th className="px-2 py-3 font-semibold text-center w-16">操作</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-800/50">
-          {reversedRecords.map((r, i) => (
-            <tr key={r.id} className={`hover:bg-slate-800/30 transition-colors ${i % 2 === 0 ? 'bg-transparent' : 'bg-slate-900/20'}`}>
-              {/* No. */}
-              <td className="px-2 py-2.5 text-center text-slate-500 font-mono text-xs">{r.gameIndex}</td>
+    <tr
+      className={`transition-colors hover:bg-slate-100/70 dark:hover:bg-slate-800/40 ${
+        isOdd ? 'bg-slate-50/40 dark:bg-slate-900/25' : ''
+      }`}
+    >
+      <td className="px-3 py-2.5 text-center text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+        {r.gameIndex}
+      </td>
+      <td className="px-3 py-2.5 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+        {formattedDate}
+      </td>
+      <td className="px-3 py-2.5 text-center">
+        <span className={`inline-block px-2 py-0.5 rounded-md text-[11px] font-bold border ${tableBadgeClass}`}>
+          {tableLabel}
+        </span>
+      </td>
+      <td className="px-3 py-2.5 text-center">
+        <span
+          className={`inline-flex items-center justify-center w-6 h-6 rounded-lg text-xs font-extrabold border ${
+            RANK_BADGE[r.rank] ?? ''
+          }`}
+        >
+          {r.rank}
+        </span>
+      </td>
+      <td
+        className={`px-3 py-2.5 text-right text-xs font-bold tabular-nums ${
+          delta > 0
+            ? 'text-emerald-600 dark:text-emerald-400'
+            : delta < 0
+            ? 'text-rose-600 dark:text-rose-400'
+            : 'text-slate-500 dark:text-slate-400'
+        }`}
+      >
+        {delta > 0 ? `+${delta}` : delta}
+      </td>
+      <td className="px-3 py-2.5 text-center text-xs tabular-nums">
+        <span className="font-semibold text-indigo-600 dark:text-indigo-300">{r.danAfter}</span>
+        <span className="mx-1 text-slate-400">/</span>
+        <span className="font-bold text-slate-700 dark:text-slate-200">{r.pointAfter}pt</span>
+      </td>
+      <td className="px-3 py-2.5 text-center text-xs tabular-nums">
+        <span className="font-bold text-slate-800 dark:text-slate-100">
+          {r.ratingAfter !== undefined ? r.ratingAfter.toFixed(1) : r.rating.toFixed(1)}
+        </span>
+        <span
+          className={`ml-1.5 text-[10px] font-bold ${
+            ratingDelta > 0
+              ? 'text-emerald-600 dark:text-emerald-400'
+              : ratingDelta < 0
+              ? 'text-rose-600 dark:text-rose-400'
+              : 'text-slate-400'
+          }`}
+        >
+          ({ratingDelta > 0 ? `+${ratingDelta.toFixed(1)}` : ratingDelta.toFixed(1)})
+        </span>
+      </td>
+      <td className="px-3 py-2.5 text-center">
+        <div className="inline-flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => r.id !== undefined && onStartEdit(r.id)}
+            className="text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 p-1 rounded-lg hover:bg-indigo-500/10 transition-colors"
+            title="編集（日時・卓・順位・R）"
+            aria-label="編集"
+          >
+            <Pencil size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => onDelete(r.id)}
+            className="text-slate-400 hover:text-rose-500 dark:hover:text-rose-400 p-1 rounded-lg hover:bg-rose-500/10 transition-colors"
+            title="削除"
+            aria-label="削除"
+          >
+            <Trash2 size={14} />
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+});
 
-              {/* 日時 */}
-              <td className="px-2 py-2.5 text-slate-300 text-xs">
-                {new Date(r.date).toLocaleString([], { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
-              </td>
+const GameList = React.memo(function GameList({ records }: Props) {
+  const [tableFilter, setTableFilter] = useState<TableFilter>('all');
+  const [rankFilter, setRankFilter] = useState<RankFilter>('all');
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
 
-              {/* 卓 */}
-              <td className="px-2 py-2.5 text-xs font-bold tracking-wider">
-                <span className={
-                  r.room === '特上卓' && r.rule === '東風' ? 'text-orange-400' :
-                  r.room === '特上卓' && r.rule === '東南' ? 'text-teal-400' :
-                  r.room === '鳳凰卓' && r.rule === '東風' ? 'text-rose-400' :
-                  'text-purple-400'
-                }>
-                  {r.room === '鳳凰卓' ? '鳳' : '特'}{r.rule === '東風' ? '東' : '南'}
-                </span>
-              </td>
+  const handleStartEdit = useCallback((id: number) => setEditingId(id), []);
+  const handleCancelEdit = useCallback(() => setEditingId(null), []);
 
-              {/* 順位 */}
-              <td className="px-2 py-2.5 text-center">
-                <span className={`inline-flex items-center justify-center w-5 h-5 rounded font-bold text-xs
-                  ${r.rank === 1 ? 'bg-[#4caf50]/20 text-[#4caf50]' :
-                    r.rank === 2 ? 'bg-[#fbc02d]/20 text-[#fbc02d]' :
-                    r.rank === 3 ? 'bg-[#ab47bc]/20 text-[#ab47bc]' :
-                    'bg-[#ef5350]/20 text-[#ef5350]'}`}>
-                  {r.rank}
-                </span>
-              </td>
+  const handleSaveEdit = useCallback(async (id: number, payload: EditPayload) => {
+    await db.gameRecords.update(id, {
+      date: payload.date,
+      room: payload.room,
+      rule: payload.rule,
+      rank: payload.rank,
+      rating: payload.rating,
+    });
+    setEditingId(null);
+  }, []);
 
-              {/* 増減Pt */}
-              <td className={`px-2 py-2.5 text-right font-medium text-xs ${r.delta !== undefined && r.delta > 0 ? 'text-emerald-400' : r.delta !== undefined && r.delta < 0 ? 'text-rose-400' : 'text-slate-400'}`}>
-                {r.delta! > 0 ? '+' : ''}{r.delta}
-              </td>
+  const handleDelete = useCallback(async (id?: number) => {
+    if (id === undefined) return;
+    if (window.confirm('この対局記録を削除しますか？')) {
+      await db.gameRecords.delete(id);
+      setEditingId((prev) => (prev === id ? null : prev));
+    }
+  }, []);
 
-              {/* 段位後/Pt */}
-              <td className="px-2 py-2.5 text-center font-mono text-xs">
-                <span className="text-indigo-300 mr-1">{r.danAfter}</span>
-                <span className="text-slate-300">{r.pointAfter}pt</span>
-              </td>
+  const reversedRecords = useMemo(() => {
+    const result: GameRecord[] = [];
+    for (let i = records.length - 1; i >= 0; i--) {
+      const r = records[i];
+      if (tableFilter === '鳳東' && !(r.room === '鳳凰卓' && r.rule === '東風')) continue;
+      if (tableFilter === '鳳南' && !(r.room === '鳳凰卓' && r.rule === '東南')) continue;
+      if (tableFilter === '特南' && !(r.room === '特上卓' && r.rule === '東南')) continue;
+      if (tableFilter === '特東' && !(r.room === '特上卓' && r.rule === '東風')) continue;
+      if (rankFilter !== 'all' && r.rank !== rankFilter) continue;
+      result.push(r);
+    }
+    return result;
+  }, [records, tableFilter, rankFilter]);
 
-              {/* 対局後R */}
-              <td className="px-2 py-2.5 text-center font-mono text-purple-300 text-xs w-24">
-                {r.id !== undefined && editingId === r.id ? (
-                  <div className="flex items-center justify-center gap-1" onClick={e => e.stopPropagation()}>
-                    <input
-                      type="number"
-                      value={editingRating}
-                      onChange={e => setEditingRating(e.target.value)}
-                      className="w-16 px-1 py-0.5 text-right bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500 font-mono text-xs [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                      autoFocus
-                      onKeyDown={e => {
-                        if (e.key === 'Enter') handleSaveRating(r.id!, editingRating);
-                        if (e.key === 'Escape') setEditingId(null);
-                      }}
-                    />
-                    <button onClick={() => handleSaveRating(r.id!, editingRating)} className="text-emerald-400 hover:text-emerald-300 p-0.5 rounded hover:bg-emerald-500/10 cursor-pointer" title="保存"><Check size={12} /></button>
-                    <button onClick={() => setEditingId(null)} className="text-slate-400 hover:text-slate-300 p-0.5 rounded hover:bg-slate-500/10 cursor-pointer" title="キャンセル"><X size={12} /></button>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-center gap-1 group/rate">
-                    <span>{r.ratingAfter?.toFixed(0) || '-'}</span>
-                    <button
-                      onClick={() => { if (r.id !== undefined) { setEditingId(r.id); setEditingRating(r.rating?.toString() || ''); } }}
-                      className="text-slate-500 md:opacity-0 md:group-hover/rate:opacity-100 focus:opacity-100 hover:text-purple-300 transition-opacity p-0.5 rounded hover:bg-purple-500/10 cursor-pointer"
-                      title="レートを編集"
-                    ><Pencil size={11} /></button>
-                  </div>
-                )}
-              </td>
+  const totalCount = reversedRecords.length;
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  const currentPage = Math.min(page, totalPages);
 
-              {/* AI評価 */}
-              <td className="px-2 py-2.5 text-center min-w-[120px]">
-                {editingAiId === r.id ? (
-                  <div className="flex items-center justify-center gap-0.5 flex-wrap" onClick={e => e.stopPropagation()}>
-                    {AI_EVALUATION_OPTIONS.map(grade => (
-                      <button
-                        key={grade}
-                        onClick={() => handleSaveAiEvaluation(r.id!, grade)}
-                        className={`px-1 py-0.5 rounded text-xs font-bold border transition-all ${
-                          r.aiEvaluation === grade
-                            ? grade === 'S+' ? 'bg-amber-400/30 border-amber-400 text-amber-300'
-                            : grade === 'S'  ? 'bg-yellow-400/30 border-yellow-400 text-yellow-300'
-                            : grade === 'S-' ? 'bg-lime-400/30 border-lime-400 text-lime-300'
-                            : grade === 'A'  ? 'bg-emerald-400/30 border-emerald-400 text-emerald-300'
-                            : grade === 'B'  ? 'bg-sky-400/30 border-sky-400 text-sky-300'
-                            : grade === 'C'  ? 'bg-violet-400/30 border-violet-400 text-violet-300'
-                            :                  'bg-rose-400/30 border-rose-400 text-rose-300'
-                            : 'border-slate-600 text-slate-400 hover:border-slate-400 hover:text-slate-200'
-                        }`}
-                      >{grade}</button>
-                    ))}
-                    <button onClick={() => handleSaveAiEvaluation(r.id!, '')} className="text-slate-500 hover:text-rose-300 p-0.5 rounded hover:bg-rose-500/10" title="評価を削除"><X size={11} /></button>
-                    <button onClick={() => setEditingAiId(null)} className="text-slate-500 hover:text-slate-300 p-0.5 rounded hover:bg-slate-500/10" title="閉じる"><Check size={11} /></button>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-center gap-1 group/ai">
-                    {r.aiEvaluation ? (
-                      <span className={`px-1.5 py-0.5 rounded text-xs font-bold border ${
-                        r.aiEvaluation === 'S+' ? 'bg-amber-400/20 border-amber-400/50 text-amber-300'
-                        : r.aiEvaluation === 'S'  ? 'bg-yellow-400/20 border-yellow-400/50 text-yellow-300'
-                        : r.aiEvaluation === 'S-' ? 'bg-lime-400/20 border-lime-400/50 text-lime-300'
-                        : r.aiEvaluation === 'A'  ? 'bg-emerald-400/20 border-emerald-400/50 text-emerald-300'
-                        : r.aiEvaluation === 'B'  ? 'bg-sky-400/20 border-sky-400/50 text-sky-300'
-                        : r.aiEvaluation === 'C'  ? 'bg-violet-400/20 border-violet-400/50 text-violet-300'
-                        :                           'bg-rose-400/20 border-rose-400/50 text-rose-300'
-                      }`}>{r.aiEvaluation}</span>
-                    ) : (
-                      <span className="text-slate-600 text-xs">-</span>
-                    )}
-                    <button
-                      onClick={() => r.id !== undefined && setEditingAiId(r.id)}
-                      className="text-slate-500 md:opacity-0 md:group-hover/ai:opacity-100 focus:opacity-100 hover:text-indigo-300 transition-opacity p-0.5 rounded hover:bg-indigo-500/10 cursor-pointer"
-                      title="AI評価を編集"
-                    ><Pencil size={11} /></button>
-                  </div>
-                )}
-              </td>
+  const paginatedRecords = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return reversedRecords.slice(start, start + pageSize);
+  }, [reversedRecords, currentPage, pageSize]);
 
-              {/* AIスコア */}
-              <td className="px-2 py-2.5 text-center font-mono text-xs w-20">
-                {r.id !== undefined && editingAiScoreId === r.id ? (
-                  <div className="flex items-center justify-center gap-1" onClick={e => e.stopPropagation()}>
-                    <input
-                      type="number"
-                      step="0.1"
-                      min="0"
-                      max="100"
-                      value={editingAiScore}
-                      onChange={e => setEditingAiScore(e.target.value)}
-                      className="w-14 px-1 py-0.5 text-right bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500 font-mono text-xs [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                      autoFocus
-                      onKeyDown={e => {
-                        if (e.key === 'Enter') handleSaveAiScore(r.id!, editingAiScore);
-                        if (e.key === 'Escape') setEditingAiScoreId(null);
-                      }}
-                    />
-                    <button onClick={() => handleSaveAiScore(r.id!, editingAiScore)} className="text-emerald-400 hover:text-emerald-300 p-0.5 rounded hover:bg-emerald-500/10 cursor-pointer" title="保存"><Check size={12} /></button>
-                    <button onClick={() => setEditingAiScoreId(null)} className="text-slate-400 hover:text-slate-300 p-0.5 rounded hover:bg-slate-500/10 cursor-pointer" title="キャンセル"><X size={12} /></button>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-center gap-1 group/score">
-                    <span className={r.aiScore !== undefined && r.aiScore >= 90 ? 'text-amber-300 font-bold' : r.aiScore !== undefined && r.aiScore >= 80 ? 'text-emerald-300 font-bold' : 'text-slate-300'}>
-                      {r.aiScore !== undefined ? r.aiScore : '-'}
-                    </span>
-                    <button
-                      onClick={() => { if (r.id !== undefined) { setEditingAiScoreId(r.id); setEditingAiScore(r.aiScore?.toString() || ''); } }}
-                      className="text-slate-500 md:opacity-0 md:group-hover/score:opacity-100 focus:opacity-100 hover:text-indigo-300 transition-opacity p-0.5 rounded hover:bg-indigo-500/10 cursor-pointer"
-                      title="AIスコアを編集"
-                    ><Pencil size={11} /></button>
-                  </div>
-                )}
-              </td>
+  if (records.length === 0) {
+    return (
+      <div className="py-14 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/30">
+        <p className="text-sm font-bold text-slate-600 dark:text-slate-300">対局履歴がありません</p>
+        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+          上の入力フォームまたは「ログをインポート」から記録を追加してください。
+        </p>
+      </div>
+    );
+  }
 
-              {/* メモ */}
-              <td className="px-2 py-2.5 max-w-[180px]">
-                {editingMemoId === r.id ? (
-                  <div className="flex flex-col gap-1" onClick={e => e.stopPropagation()}>
-                    <textarea
-                      ref={memoTextareaRef}
-                      value={editingMemoText}
-                      onChange={e => setEditingMemoText(e.target.value)}
-                      placeholder="メモを入力…"
-                      rows={2}
-                      className="w-40 resize-none rounded bg-amber-50/50 dark:bg-slate-800/80 border border-amber-500/40 focus:border-amber-500/70 focus:outline-none text-slate-900 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-600 text-xs px-2 py-1 transition-colors whitespace-normal"
-                      onKeyDown={e => {
-                        if (e.key === 'Escape') setEditingMemoId(null);
-                        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) handleSaveMemo(r.id!);
-                      }}
-                    />
-                    <div className="flex items-center gap-1">
-                      <button onClick={() => handleSaveMemo(r.id!)} className="flex items-center gap-0.5 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30 text-xs font-semibold cursor-pointer transition-colors"><Check size={10} />保存</button>
-                      {r.memo && (
-                        <button onClick={() => handleDeleteMemo(r.id!)} className="flex items-center gap-0.5 px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/30 text-rose-400 hover:bg-rose-500/20 text-xs font-semibold cursor-pointer transition-colors"><X size={10} />削除</button>
-                      )}
-                      <button onClick={() => setEditingMemoId(null)} className="text-slate-500 hover:text-slate-300 p-0.5 rounded text-xs cursor-pointer">✕</button>
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    className="group/memo flex items-start gap-1 cursor-pointer"
-                    onClick={() => handleStartEditMemo(r)}
-                    title="クリックして編集"
-                  >
-                    {r.memo ? (
-                      <span className="text-slate-400 text-xs leading-relaxed whitespace-normal line-clamp-2 hover:text-slate-200 transition-colors">
-                        {r.memo}
-                      </span>
-                    ) : (
-                      <span className="text-slate-700 text-xs italic opacity-0 group-hover/memo:opacity-100 transition-opacity">メモを追加…</span>
-                    )}
-                    <Pencil size={10} className="text-slate-600 group-hover/memo:text-amber-400 transition-colors shrink-0 mt-0.5" />
-                  </div>
-                )}
-              </td>
+  const startItem = totalCount === 0 ? 0 : (currentPage - 1) * pageSize + 1;
+  const endItem = Math.min(currentPage * pageSize, totalCount);
 
-              {/* 操作 */}
-              <td className="px-2 py-2.5 text-center">
-                <button onClick={() => handleDelete(r.id)} className="text-slate-500 hover:text-rose-400 transition-colors p-1 rounded hover:bg-rose-500/10" title="削除">
-                  <Trash2 size={14} />
+  return (
+    <div className="space-y-4">
+      {/* ===== フィルターバー ===== */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* 卓フィルター */}
+          <div className="inline-flex bg-slate-200/80 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-300/60 dark:border-slate-700/60">
+            {(['all', '鳳東', '鳳南', '特南', '特東'] as const).map((item) => {
+              const isSelected = tableFilter === item;
+              return (
+                <button
+                  key={item}
+                  onClick={() => {
+                    setTableFilter(tableFilter === item ? 'all' : item);
+                    setPage(1);
+                    setEditingId(null);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                    isSelected
+                      ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {item === 'all' ? '全卓' : item}
                 </button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+              );
+            })}
+          </div>
+
+          {/* 順位フィルター */}
+          <div className="inline-flex bg-slate-200/80 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-300/60 dark:border-slate-700/60">
+            {(['all', 1, 2, 3, 4] as const).map((item) => {
+              const isSelected = rankFilter === item;
+              const activeText =
+                item === 1
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : item === 2
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : item === 3
+                  ? 'text-purple-600 dark:text-purple-400'
+                  : item === 4
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : 'text-indigo-600 dark:text-indigo-300';
+              return (
+                <button
+                  key={item}
+                  onClick={() => {
+                    setRankFilter(rankFilter === item ? 'all' : item);
+                    setPage(1);
+                    setEditingId(null);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                    isSelected
+                      ? `bg-white dark:bg-slate-700 ${activeText} shadow-sm`
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {item === 'all' ? '全順位' : `${item}位`}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 件数 & 表示件数 & クリア */}
+        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <span className="font-semibold tabular-nums">
+            {totalCount === records.length ? `全${records.length}件` : `${totalCount} / ${records.length}件`}
+          </span>
+          <select
+            value={pageSize}
+            onChange={(e) => {
+              setPageSize(Number(e.target.value));
+              setPage(1);
+              setEditingId(null);
+            }}
+            className="glass-input text-xs font-bold py-1.5 px-2.5 h-8"
+            aria-label="1ページの表示件数"
+          >
+            <option value={50}>50件</option>
+            <option value={100}>100件</option>
+            <option value={200}>200件</option>
+          </select>
+          {(tableFilter !== 'all' || rankFilter !== 'all') && (
+            <button
+              onClick={() => {
+                setTableFilter('all');
+                setRankFilter('all');
+                setPage(1);
+                setEditingId(null);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-500 dark:hover:text-rose-400 transition-colors"
+            >
+              <RotateCcw size={12} />
+              <span>クリア</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {totalCount === 0 ? (
+        <div className="py-12 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400">
+          <p className="text-sm font-semibold">条件に一致する対局履歴がありません。</p>
+          <button
+            onClick={() => {
+              setTableFilter('all');
+              setRankFilter('all');
+              setPage(1);
+            }}
+            className="mt-2 text-xs text-indigo-600 dark:text-indigo-400 font-bold underline underline-offset-2"
+          >
+            フィルターを解除する
+          </button>
+        </div>
+      ) : (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-950/70 overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left whitespace-nowrap">
+              <thead className="bg-slate-100 dark:bg-slate-800/95 text-slate-600 dark:text-slate-300 text-xs font-bold border-b border-slate-200 dark:border-slate-700">
+                <tr>
+                  <th className="px-3 py-2.5 text-center w-12">No.</th>
+                  <th className="px-3 py-2.5 text-left">日時</th>
+                  <th className="px-3 py-2.5 text-center w-20">卓</th>
+                  <th className="px-3 py-2.5 text-center w-28">順位</th>
+                  <th className="px-3 py-2.5 text-right w-20">±Pt</th>
+                  <th className="px-3 py-2.5 text-center">段位 / Pt</th>
+                  <th className="px-3 py-2.5 text-center">レート (R)</th>
+                  <th className="px-3 py-2.5 text-center w-20">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/60">
+                {paginatedRecords.map((r, i) => (
+                  <GameRow
+                    key={r.id ?? r.gameIndex ?? i}
+                    record={r}
+                    isOdd={i % 2 !== 0}
+                    isEditing={editingId === r.id}
+                    onStartEdit={handleStartEdit}
+                    onCancelEdit={handleCancelEdit}
+                    onSaveEdit={handleSaveEdit}
+                    onDelete={handleDelete}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* ページネーション */}
+          <div className="px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="tabular-nums">
+              {startItem}〜{endItem}件 / 全{totalCount}件（{currentPage}/{totalPages}ページ）
+            </span>
+            {totalPages > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => setPage(1)}
+                  disabled={currentPage === 1}
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40"
+                  aria-label="最初のページ"
+                >
+                  <ChevronsLeft size={14} />
+                </button>
+                <button
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  disabled={currentPage === 1}
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40"
+                  aria-label="前のページ"
+                >
+                  <ChevronLeft size={14} />
+                </button>
+                <button
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={currentPage === totalPages}
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40"
+                  aria-label="次のページ"
+                >
+                  <ChevronRight size={14} />
+                </button>
+                <button
+                  onClick={() => setPage(totalPages)}
+                  disabled={currentPage === totalPages}
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40"
+                  aria-label="最後のページ"
+                >
+                  <ChevronsRight size={14} />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
-}
+});
+
+export default GameList;

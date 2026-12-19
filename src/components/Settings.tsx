@@ -53,7 +53,7 @@ export default function SettingsPanel({ settings }: Props) {
       </div>
 
       <div className="border-t border-slate-200 dark:border-slate-800/80 pt-5 space-y-3">
-        <h3 className="text-xs font-bold text-purple-600 dark:text-purple-300 tracking-wider uppercase">インポート用 仮レート増減設定</h3>
+        <h3 className="text-xs font-bold text-indigo-600 dark:text-indigo-300 tracking-wider uppercase">インポート用 仮レート増減設定</h3>
         <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
           天鳳ログのインポート時、対局前Rに加算する仮のレーティング増減値を設定します。（1位＋6, 2位＋2, 3位-2, 4位-6 など）
         </p>
@@ -64,7 +64,7 @@ export default function SettingsPanel({ settings }: Props) {
               type="number"
               value={delta1}
               onChange={e => setDelta1(Number(e.target.value))}
-              className="glass-input w-full font-bold text-center text-emerald-500 dark:text-emerald-400 focus:ring-emerald-500/30 py-1.5"
+              className="glass-input w-full font-bold text-center text-emerald-600 dark:text-emerald-400 focus:ring-emerald-500/30 py-1.5"
             />
           </div>
           <div className="space-y-1">
@@ -73,7 +73,7 @@ export default function SettingsPanel({ settings }: Props) {
               type="number"
               value={delta2}
               onChange={e => setDelta2(Number(e.target.value))}
-              className="glass-input w-full font-bold text-center text-yellow-500 dark:text-yellow-400 focus:ring-yellow-500/30 py-1.5"
+              className="glass-input w-full font-bold text-center text-amber-600 dark:text-amber-400 focus:ring-yellow-500/30 py-1.5"
             />
           </div>
           <div className="space-y-1">
@@ -82,7 +82,7 @@ export default function SettingsPanel({ settings }: Props) {
               type="number"
               value={delta3}
               onChange={e => setDelta3(Number(e.target.value))}
-              className="glass-input w-full font-bold text-center text-purple-500 dark:text-purple-400 focus:ring-purple-500/30 py-1.5"
+              className="glass-input w-full font-bold text-center text-purple-600 dark:text-purple-400 focus:ring-purple-500/30 py-1.5"
             />
           </div>
           <div className="space-y-1">
@@ -91,17 +91,17 @@ export default function SettingsPanel({ settings }: Props) {
               type="number"
               value={delta4}
               onChange={e => setDelta4(Number(e.target.value))}
-              className="glass-input w-full font-bold text-center text-rose-500 dark:text-rose-400 focus:ring-rose-500/30 py-1.5"
+              className="glass-input w-full font-bold text-center text-rose-600 dark:text-rose-400 focus:ring-rose-500/30 py-1.5"
             />
           </div>
         </div>
       </div>
       
-      <button type="submit" className="glass-button w-full bg-purple-600/80 hover:bg-purple-500 text-white shadow-[0_0_15px_rgba(168,85,247,0.2)] hover:shadow-[0_0_20px_rgba(168,85,247,0.4)] mt-4 py-3 text-sm font-semibold tracking-wide">
+      <button type="submit" className="glass-button w-full bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm mt-4 py-2.5 text-sm font-bold rounded-xl">
         <Save size={18} /> 設定を更新し、全履歴を再計算する
       </button>
 
-      {msg && <p className="text-emerald-400 text-center text-sm font-bold animate-pulse">{msg}</p>}
+      {msg && <p className="text-emerald-600 dark:text-emerald-400 text-center text-sm font-bold">{msg}</p>}
     </form>
   )
 }

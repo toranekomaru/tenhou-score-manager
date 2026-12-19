@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import React, { useMemo } from 'react';
 import { GameRecord } from '../types';
 
 interface Props {
@@ -19,26 +19,26 @@ function generateInsights(records: GameRecord[]): InsightCard[] {
   if (records.length === 0) return [];
 
   const cards: InsightCard[] = [];
-  const latest = [...records].reverse(); // 最新が先頭
+  const len = records.length;
 
-  // ── ① ストリーク ───────────────────────────────
+  // ── ① ストリーク（末尾から走査し配列コピーを回避） ──────────
   let streakTop = 0;
-  for (const r of latest) { if (r.rank === 1) streakTop++; else break; }
+  for (let i = len - 1; i >= 0; i--) { if (records[i].rank === 1) streakTop++; else break; }
 
   let streakRentai = 0;
-  for (const r of latest) { if (r.rank <= 2) streakRentai++; else break; }
+  for (let i = len - 1; i >= 0; i--) { if (records[i].rank <= 2) streakRentai++; else break; }
 
   let streakLast = 0;
-  for (const r of latest) { if (r.rank === 4) streakLast++; else break; }
+  for (let i = len - 1; i >= 0; i--) { if (records[i].rank === 4) streakLast++; else break; }
 
   let streakGyaku = 0;
-  for (const r of latest) { if (r.rank >= 3) streakGyaku++; else break; }
+  for (let i = len - 1; i >= 0; i--) { if (records[i].rank >= 3) streakGyaku++; else break; }
 
   let streakNoLast = 0;
-  for (const r of latest) { if (r.rank !== 4) streakNoLast++; else break; }
+  for (let i = len - 1; i >= 0; i--) { if (records[i].rank !== 4) streakNoLast++; else break; }
 
   let streakNoTop = 0;
-  for (const r of latest) { if (r.rank !== 1) streakNoTop++; else break; }
+  for (let i = len - 1; i >= 0; i--) { if (records[i].rank !== 1) streakNoTop++; else break; }
 
   // 好調ストリーク（どちらか1つ）
   if (streakTop >= 3) {
@@ -70,14 +70,24 @@ function generateInsights(records: GameRecord[]): InsightCard[] {
     [100, 50, 2.44, 2.56, 29.7, 29.7],
   ];
 
+  const calcRecent = (n: number) => {
+    let tops = 0;
+    let lasts = 0;
+    let rankSum = 0;
+    for (let i = len - n; i < len; i++) {
+      const rank = records[i].rank;
+      rankSum += rank;
+      if (rank === 1) tops++;
+      else if (rank === 4) lasts++;
+    }
+    return { tops, lasts, avg: rankSum / n };
+  };
+
   for (const [maxN, minN, goodAvg, badAvg, topThresh, lastThresh] of periods) {
-    const n = Math.min(maxN, latest.length);
+    const n = Math.min(maxN, len);
     if (n < minN) continue;
 
-    const recent   = latest.slice(0, n);
-    const tops     = recent.filter(r => r.rank === 1).length;
-    const lasts    = recent.filter(r => r.rank === 4).length;
-    const avg      = recent.reduce((s, r) => s + r.rank, 0) / n;
+    const { tops, lasts, avg } = calcRecent(n);
     const topRate  = tops  / n * 100;
     const lastRate = lasts / n * 100;
 
@@ -100,12 +110,10 @@ function generateInsights(records: GameRecord[]): InsightCard[] {
   const shownPeriods = new Set<number>();
 
   for (const p of fixedPeriods) {
-    const n = Math.min(p, latest.length);
+    const n = Math.min(p, len);
     if (n > 0 && !shownPeriods.has(n)) {
       shownPeriods.add(n);
-      const recent = latest.slice(0, n);
-      const lasts = recent.filter(r => r.rank === 4).length;
-      const avg = recent.reduce((s, r) => s + r.rank, 0) / n;
+      const { lasts, avg } = calcRecent(n);
       const lastRate = (lasts / n) * 100;
 
       const avgDesc = `直近${n}戦 平均順位`;
@@ -125,7 +133,7 @@ function generateInsights(records: GameRecord[]): InsightCard[] {
   return cards; // 上限なし
 }
 
-export default function PerformanceComment({ records }: Props) {
+const PerformanceComment = React.memo(function PerformanceComment({ records }: Props) {
   const insights = useMemo(() => generateInsights(records), [records]);
 
   if (insights.length === 0) return null;
@@ -137,7 +145,9 @@ export default function PerformanceComment({ records }: Props) {
       ))}
     </div>
   );
-}
+});
+
+export default PerformanceComment;
 
 function InsightCard({ card }: { card: InsightCard }) {
   const styles: Record<CommentType, { border: string; bg: string; tagColor: string; valueColor: string }> = {

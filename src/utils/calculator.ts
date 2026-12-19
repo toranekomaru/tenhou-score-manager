@@ -103,8 +103,11 @@ export function calculateHistory(records: GameRecord[], initialDan: Dan, initial
   let currentPoint = initialPoint;
 
   return records.map((record, index) => {
-    const delta = calculateDanPoint(record.room, record.rule, currentDan, record.rank);
-    const result = applyDanProgress(currentDan, currentPoint, delta);
+    // currentDanでptテーブルが未定義の場合（例: 鳳凰卓に4〜6段で参加）、
+    // ログからインポートした record.startDan をフォールバックとして使う
+    const effectiveDan: Dan = (rankPointTable[record.room]?.[record.rule]?.[currentDan] ? currentDan : record.startDan) ?? currentDan;
+    const delta = calculateDanPoint(record.room, record.rule, effectiveDan, record.rank);
+    const result = applyDanProgress(effectiveDan, currentPoint, delta);
 
     const prevRating = index > 0 ? records[index - 1].rating : initialRating;
     const ratingDelta = record.rating - prevRating;
@@ -112,7 +115,7 @@ export function calculateHistory(records: GameRecord[], initialDan: Dan, initial
     const mappedRecord = {
       ...record,
       gameIndex: index + 1,
-      startDan: currentDan, // 再計算された開始時の段位
+      startDan: effectiveDan, // フォールバック適用後の開始時段位
       delta,
       danAfter: result.dan,
       pointAfter: result.point,

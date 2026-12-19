@@ -25,3 +25,8 @@ dist-ssr
 
 # Build outputs
 *.tsbuildinfo
+
+# Tenhou local fetcher
+.tenhou-fetch-state.json
+exports/
+scripts/fetch-config.json
