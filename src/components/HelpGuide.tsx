@@ -303,7 +303,7 @@ const HelpGuide = React.memo(function HelpGuide() {
                 <strong>安定段位</strong> = （1位得点 + 2位得点 − 2 × 4位回数）÷ 4位回数
                 <br />
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  鳳凰卓: 1位+6 / 2位+3　・　特上卓: 1位+5 / 2位+2
+                  鳳凰卓: 1位+6 / 2位+3 ・ 特上卓: 1位+5 / 2位+2
                 </span>
               </li>
               <li>

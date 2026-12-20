@@ -9,7 +9,7 @@ import {
   Settings,
 } from '../types';
 import { db } from '../db/db';
-import { danOrder } from './calculator';
+import { danOrder, sortRecordsChronologically } from './calculator';
 import {
   addSkippedKeys,
   clearSkippedKeys,
@@ -458,7 +458,10 @@ export async function exportCurrentBackup(): Promise<{
     db.gameRecords.orderBy('date').toArray(),
     db.settings.get(1),
   ]);
-  const snapshot = buildBackupSnapshot(rawRecords, settings ?? { id: 1, ...DEFAULT_SETTINGS });
+  const snapshot = buildBackupSnapshot(
+    sortRecordsChronologically(rawRecords),
+    settings ?? { id: 1, ...DEFAULT_SETTINGS }
+  );
   const filename = downloadBackupFile(snapshot);
   return { snapshot, filename };
 }

@@ -757,11 +757,20 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
 
       {/* 段位Ptモードの注記 */}
       {!isFiltered && effectiveMetric === 'point' && (
-        <div className="flex items-start gap-2 px-3 py-2 rounded-xl bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/20 text-xs text-amber-800 dark:text-amber-300">
-          <Info size={14} className="shrink-0 mt-0.5" />
-          <span>
-            段位Ptは昇段・降段時にポイントがリセットされます。段位をまたいだ純粋な増減トレンドを見たい場合は「累積Pt」をお使いください。
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/20 text-xs text-amber-800 dark:text-amber-300">
+          <div className="flex items-start gap-2">
+            <Info size={14} className="shrink-0 mt-0.5" />
+            <span>
+              段位Ptは昇降段時にポイントがリセットされるため、昇降段を含む足は<strong>実獲得Pt基準で色分け・変動表示</strong>しています。段位をまたいだ純粋な増減トレンドは「累積Pt」がおすすめです。
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMetric('cumulativePt')}
+            className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors"
+          >
+            累積Ptへ切替
+          </button>
         </div>
       )}
 
@@ -898,6 +907,9 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
                     }`}
                   >
                     {formatDelta(activeCandle.change, effectiveMetric)}
+                    {effectiveMetric === 'point' && activeCandle.hasDanReset && (
+                      <span className="ml-1 text-[10px] opacity-85">(実獲得)</span>
+                    )}
                   </span>
                 </div>
 

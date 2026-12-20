@@ -1,7 +1,10 @@
-import { GameRecord, Rank, Room, Rule } from '../types';
+import { Dan, GameRecord, Rank, Room, Rule } from '../types';
 
 const SKIPPED_STORAGE_KEY = 'tenhou_import_skipped_keys_v1';
 const MAX_SKIPPED_KEYS = 5000;
+const MAX_FUZZY_RATING_DIFF = 35;
+
+export const DEFAULT_FUZZY_MINUTES = 25;
 
 export type DuplicateStatus = 'new' | 'fuzzy' | 'exact' | 'skipped';
 
@@ -91,12 +94,39 @@ export function addSkippedKeys(keys: string[]): Set<string> {
   return new Set(trimmed);
 }
 
+export function removeSkippedKey(key: string): Set<string> {
+  const current = Array.from(loadSkippedKeys()).filter((k) => k !== key);
+  try {
+    if (current.length === 0) {
+      localStorage.removeItem(SKIPPED_STORAGE_KEY);
+    } else {
+      localStorage.setItem(SKIPPED_STORAGE_KEY, JSON.stringify(current));
+    }
+  } catch {
+    // ignore
+  }
+  return new Set(current);
+}
+
 export function clearSkippedKeys(): void {
   try {
     localStorage.removeItem(SKIPPED_STORAGE_KEY);
   } catch {
     // ignore
   }
+}
+
+export function formatSkipKeyLabel(key: string): string {
+  if (key.startsWith('log:')) {
+    return `牌譜ID: ${key.slice(4)}`;
+  }
+  if (key.startsWith('game:')) {
+    const parts = key.slice(5).split('|');
+    if (parts.length === 4) {
+      return `${parts[0]} / ${parts[1]}・${parts[2]} / ${parts[3]}位`;
+    }
+  }
+  return key;
 }
 
 export interface ExistingIndex {
@@ -131,12 +161,17 @@ export function classifyDuplicate(
     room: Room;
     rule: Rule;
     rank: Rank;
+    startDan?: Dan;
+    startPoint?: number;
+    rating?: number;
+    ratingIsEstimated?: boolean;
   },
   existing: ExistingIndex,
   skippedKeys: Set<string>,
   seenBatchLogIds: Set<string>,
   seenBatchDates: Set<string>,
-  fuzzyWindowMinutes: number
+  fuzzyWindowMinutes: number,
+  usedFuzzyIndices?: Set<number>
 ): { status: DuplicateStatus; match: CandidateMatchInfo | null } {
   const skipKey = makeSkipKey(candidate);
   const dateKey = normalizeDateKey(candidate.date);
@@ -189,13 +224,18 @@ export function classifyDuplicate(
   }
 
   // 4. 手入力の日時ズレを考慮したファジー一致（同卓・同ルール・同順位 かつ ±N分以内）
+  //    誤爆防止のため、明確に別対局と分かる要素（別logId・異なる開始Pt・大きく離れた実測R・既消費レコード）は除外
   if (fuzzyWindowMinutes > 0) {
     const candTs = parseLocalTimestamp(candidate.date);
     if (candTs !== null) {
       let bestMatch: CandidateMatchInfo | null = null;
       let bestAbsDiff = Infinity;
+      let bestIdx = -1;
 
-      for (const it of existing.items) {
+      for (let idx = 0; idx < existing.items.length; idx++) {
+        if (usedFuzzyIndices?.has(idx)) continue;
+
+        const it = existing.items[idx];
         if (it.ts === null) continue;
         if (
           it.record.room !== candidate.room ||
@@ -204,10 +244,38 @@ export function classifyDuplicate(
         ) {
           continue;
         }
+
+        // 両方に別々の公式logIdがあるなら確実に別対局
+        if (candidate.logId && it.record.logId && candidate.logId !== it.record.logId) {
+          continue;
+        }
+
+        // 両方に開始Ptがある（のどっちログ同士など）のに段位または開始Ptが異なるなら確実に別対局
+        if (
+          candidate.startPoint !== undefined &&
+          it.record.startPoint !== undefined &&
+          (it.record.startPoint !== candidate.startPoint ||
+            (candidate.startDan && it.record.startDan !== candidate.startDan))
+        ) {
+          continue;
+        }
+
+        // 候補が実測Rを持つ場合、既存レコードと大きく乖離していれば別対局
+        if (
+          candidate.rating !== undefined &&
+          !candidate.ratingIsEstimated &&
+          Number.isFinite(it.record.rating) &&
+          Math.abs(Math.round(it.record.rating) - Math.round(candidate.rating)) >
+            MAX_FUZZY_RATING_DIFF
+        ) {
+          continue;
+        }
+
         const diffMin = Math.round((it.ts - candTs) / 60000);
         const absDiff = Math.abs(diffMin);
         if (absDiff <= fuzzyWindowMinutes && absDiff < bestAbsDiff) {
           bestAbsDiff = absDiff;
+          bestIdx = idx;
           bestMatch = {
             existingDate: it.dateKey,
             diffMinutes: diffMin,
@@ -221,6 +289,9 @@ export function classifyDuplicate(
       }
 
       if (bestMatch) {
+        if (usedFuzzyIndices && bestIdx >= 0) {
+          usedFuzzyIndices.add(bestIdx);
+        }
         return { status: 'fuzzy', match: bestMatch };
       }
     }

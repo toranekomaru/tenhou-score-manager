@@ -15,18 +15,29 @@ import {
   Ban,
   ShieldCheck,
   ExternalLink,
+  X,
+  ListFilter,
 } from 'lucide-react';
+import { sortRecordsChronologically } from '../utils/calculator';
 import {
+  DEFAULT_FUZZY_MINUTES,
   DuplicateStatus,
   CandidateMatchInfo,
   normalizeDateKey,
   makeSkipKey,
   loadSkippedKeys,
   addSkippedKeys,
+  removeSkippedKey,
   clearSkippedKeys,
+  formatSkipKeyLabel,
   buildExistingIndex,
   classifyDuplicate,
 } from '../utils/importDedupe';
+import {
+  KANJI_DAN_MAP,
+  RatingSource,
+  parseNodocchiText,
+} from '../utils/nodocchiParser';
 
 type ImportMode = 'text' | 'auto' | 'json';
 
@@ -42,7 +53,7 @@ interface ParsedGame {
   startPoint?: number;
   ratingBefore?: number;
   ratingAfter: number;
-  ratingUnknown: boolean;
+  ratingSource: RatingSource;
   status: DuplicateStatus;
   match: CandidateMatchInfo | null;
   selected: boolean;
@@ -73,32 +84,12 @@ const PLAYER_STORAGE_KEY = 'tenhou_sync_player';
 const FUZZY_WINDOW_STORAGE_KEY = 'tenhou_import_fuzzy_minutes';
 const NODOCCHI_URL = 'https://nodocchi.moe/tenhoulog';
 
-const KANJI_DAN_MAP: Record<string, Dan> = {
-  '四段': '4段',
-  '五段': '5段',
-  '六段': '6段',
-  '七段': '7段',
-  '八段': '8段',
-  '九段': '9段',
-  '十段': '10段',
-  '4段': '4段',
-  '5段': '5段',
-  '6段': '6段',
-  '7段': '7段',
-  '8段': '8段',
-  '9段': '9段',
-  '10段': '10段',
-};
-
 const RANK_BADGE: Record<number, string> = {
   1: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
   2: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
   3: 'bg-purple-500/15 text-purple-700 dark:text-purple-300',
   4: 'bg-rose-500/15 text-rose-700 dark:text-rose-300',
 };
-
-const LOG_REGEX =
-  /^(\d)位\s+(?:\d+分\s+)?(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+([三四]?)([般上特鳳])([東南])[^\s]*\s+([一二三四五六七八九十\d]+段)(\d+)pt(?:([+-]?\d+)pt)?\s+(?:R(\d+)\s+)?/;
 
 function formatMatchNote(match: CandidateMatchInfo | null, status: DuplicateStatus): string {
   if (!match) {
@@ -117,10 +108,15 @@ export default function LogImport() {
   const [mode, setMode] = useState<ImportMode>('text');
   const [playerName, setPlayerName] = useState(() => localStorage.getItem(PLAYER_STORAGE_KEY) || '');
   const [fuzzyMinutes, setFuzzyMinutes] = useState<number>(() => {
-    const saved = Number(localStorage.getItem(FUZZY_WINDOW_STORAGE_KEY));
-    return Number.isFinite(saved) && saved >= 0 ? saved : 60;
+    const raw = localStorage.getItem(FUZZY_WINDOW_STORAGE_KEY);
+    if (raw === null || raw.trim() === '') return DEFAULT_FUZZY_MINUTES;
+    const saved = Number(raw);
+    return Number.isFinite(saved) && saved >= 0 ? saved : DEFAULT_FUZZY_MINUTES;
   });
-  const [skippedCount, setSkippedCount] = useState<number>(() => loadSkippedKeys().size);
+  const [skippedKeysList, setSkippedKeysList] = useState<string[]>(() => Array.from(loadSkippedKeys()));
+  const skippedCount = skippedKeysList.length;
+  const [showSkippedList, setShowSkippedList] = useState(false);
+  const [rememberUnselectedAsSkipped, setRememberUnselectedAsSkipped] = useState(true);
   const [syncing, setSyncing] = useState(false);
 
   const [logText, setLogText] = useState('');
@@ -140,7 +136,8 @@ export default function LogImport() {
   };
 
   const getExistingContext = async () => {
-    const allRecords = await db.gameRecords.orderBy('date').toArray();
+    const rawRecords = await db.gameRecords.orderBy('date').toArray();
+    const allRecords = sortRecordsChronologically(rawRecords);
     const existingIndex = buildExistingIndex(allRecords);
     const skippedKeys = loadSkippedKeys();
     const latestRating = Math.round(
@@ -153,13 +150,14 @@ export default function LogImport() {
         ? allRecords[allRecords.length - 1].startDan
         : settings?.currentDan ?? '7段';
     const deltas = settings?.ratingDeltas || { 1: 6, 2: 2, 3: -2, 4: -6 };
-    return { existingIndex, skippedKeys, latestRating, latestDan, deltas };
+    return { allRecords, existingIndex, skippedKeys, latestRating, latestDan, deltas };
   };
 
   const buildParsedFromObjects = async (rawGames: unknown[]) => {
     const { existingIndex, skippedKeys, latestRating, latestDan, deltas } = await getExistingContext();
     const seenBatchLogIds = new Set<string>();
     const seenBatchDates = new Set<string>();
+    const usedFuzzyIndices = new Set<number>();
     const tempParsed: ParsedGame[] = [];
     let skippedInvalid = 0;
 
@@ -190,26 +188,6 @@ export default function LogImport() {
       const rank = rankNum as Rank;
       const logId = typeof g.logId === 'string' && g.logId.trim() ? g.logId.trim() : undefined;
       const dateKey = normalizeDateKey(dateRaw);
-      const candidate = { logId, date: dateKey, room: roomVal, rule: ruleVal, rank };
-      const { status, match } = classifyDuplicate(
-        candidate,
-        existingIndex,
-        skippedKeys,
-        seenBatchLogIds,
-        seenBatchDates,
-        fuzzyMinutes
-      );
-
-      if (logId) seenBatchLogIds.add(logId);
-      seenBatchDates.add(dateKey);
-
-      const hasExplicitRating = typeof g.rating === 'number' && isFinite(g.rating) && g.rating > 0;
-      const deltaR = Math.round(deltas[rank] ?? 0);
-      const ratingBefore = Math.round(hasExplicitRating ? (g.rating as number) - deltaR : runningRating);
-      const ratingAfter = Math.round(hasExplicitRating ? (g.rating as number) : runningRating + deltaR);
-
-      const selected = status === 'new';
-      if (selected) runningRating = ratingAfter;
 
       const startDan: Dan =
         typeof g.startDan === 'string' && KANJI_DAN_MAP[g.startDan]
@@ -219,6 +197,41 @@ export default function LogImport() {
         typeof g.startPoint === 'number' && Number.isFinite(g.startPoint)
           ? g.startPoint
           : undefined;
+
+      const hasExplicitRating = typeof g.rating === 'number' && isFinite(g.rating) && g.rating > 0;
+      const deltaR = Math.round(deltas[rank] ?? 0);
+      const ratingAfter = Math.max(
+        0,
+        Math.min(3000, Math.round(hasExplicitRating ? (g.rating as number) : runningRating + deltaR))
+      );
+      const ratingSource: RatingSource = hasExplicitRating ? 'actual' : 'estimated_running';
+
+      const candidate = {
+        logId,
+        date: dateKey,
+        room: roomVal,
+        rule: ruleVal,
+        rank,
+        startDan,
+        startPoint,
+        rating: ratingAfter,
+        ratingIsEstimated: !hasExplicitRating,
+      };
+      const { status, match } = classifyDuplicate(
+        candidate,
+        existingIndex,
+        skippedKeys,
+        seenBatchLogIds,
+        seenBatchDates,
+        fuzzyMinutes,
+        usedFuzzyIndices
+      );
+
+      if (logId) seenBatchLogIds.add(logId);
+      seenBatchDates.add(dateKey);
+
+      const selected = status === 'new';
+      if (selected) runningRating = ratingAfter;
 
       tempParsed.push({
         key: `${logId || dateKey}-${index}`,
@@ -230,9 +243,12 @@ export default function LogImport() {
         room: roomVal,
         startDan,
         startPoint,
-        ratingBefore: hasExplicitRating ? ratingBefore : undefined,
+        ratingBefore:
+          typeof g.ratingBefore === 'number' && Number.isFinite(g.ratingBefore)
+            ? Math.max(0, Math.min(3000, Math.round(g.ratingBefore)))
+            : undefined,
         ratingAfter,
-        ratingUnknown: !hasExplicitRating,
+        ratingSource,
         status,
         match,
         selected,
@@ -242,17 +258,17 @@ export default function LogImport() {
     return { tempParsed, skippedInvalid };
   };
 
-  // チェック変更時にR不明行のみ仮Rを連続再計算（ログにRがある行は絶対上書きしない）
+  // チェック変更時にR完全不明行のみ仮Rを連続再計算（実測R・ログ由来R行は絶対上書きしない）
   const recalcDraftRatings = (list: ParsedGame[], baseRating: number): ParsedGame[] => {
     const deltas = settings?.ratingDeltas || { 1: 6, 2: 2, 3: -2, 4: -6 };
     let running = baseRating;
     return list.map((g) => {
-      if (!g.ratingUnknown) {
+      if (g.ratingSource !== 'estimated_running') {
         if (g.selected) running = g.ratingAfter;
         return g;
       }
       const deltaR = Math.round(deltas[g.rank] ?? 0);
-      const ratingAfter = Math.round(running + deltaR);
+      const ratingAfter = Math.max(0, Math.min(3000, Math.round(running + deltaR)));
       if (g.selected) running = ratingAfter;
       return { ...g, ratingAfter };
     });
@@ -315,7 +331,7 @@ export default function LogImport() {
 
       if (autoSkippedKeys.length > 0) {
         const updated = addSkippedKeys(autoSkippedKeys);
-        setSkippedCount(updated.size);
+        setSkippedKeysList(Array.from(updated));
       }
 
       if (actionable.length === 0) {
@@ -390,7 +406,7 @@ export default function LogImport() {
     if (file) await handleFileChange(file);
   };
 
-  // のどっちテキスト解析（ログ内の開始段位・開始Pt・対局前Rをそのまま保持し、初期設定を無視する）
+  // のどっちテキスト解析（三麻除外＋連続次局からの実測R補完＋強化重複照合）
   const handleParseText = async () => {
     setErrorMsg('');
     setSuccessMsg('');
@@ -402,120 +418,76 @@ export default function LogImport() {
       return;
     }
 
-    const { existingIndex, skippedKeys, latestRating, deltas } = await getExistingContext();
-    const singleLineText = logText
-      .replace(/[\r\n\t]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const preparedText = singleLineText.replace(/(\d+位)/g, '\n$1');
-    const rawBlocks = preparedText.split('\n');
-
-    interface RawTextGame {
-      dateKey: string;
-      rank: Rank;
-      room: Room;
-      rule: Rule;
-      startDan: Dan;
-      startPoint: number;
-      ratingBefore?: number;
-      index: number;
-    }
-
-    const extracted: RawTextGame[] = [];
-    let failCount = 0;
-
-    rawBlocks.forEach((block, index) => {
-      const trimmedBlock = block.trim();
-      if (!trimmedBlock || !/^\d+位/.test(trimmedBlock)) return;
-
-      const match = trimmedBlock.match(LOG_REGEX);
-      if (!match) {
-        failCount++;
-        return;
-      }
-
-      const rank = Number(match[1]) as Rank;
-      const dateRaw = match[2];
-      const roomChar = match[4];
-      const ruleChar = match[5];
-      const danRaw = match[6];
-      const startPointRaw = match[7];
-      const ratingBeforeRaw = match[9];
-
-      let room: Room | null = null;
-      if (roomChar === '特') room = '特上卓';
-      if (roomChar === '鳳') room = '鳳凰卓';
-      if (!room) {
-        failCount++;
-        return;
-      }
-
-      const rule: Rule = ruleChar === '東' ? '東風' : '東南';
-      const startDan: Dan = KANJI_DAN_MAP[danRaw] || '4段';
-      const startPoint = Number(startPointRaw);
-      const ratingBefore = ratingBeforeRaw !== undefined ? Number(ratingBeforeRaw) : undefined;
-      const dateKey = normalizeDateKey(dateRaw);
-
-      extracted.push({ dateKey, rank, room, rule, startDan, startPoint, ratingBefore, index });
+    const { allRecords, existingIndex, skippedKeys, latestRating, deltas } = await getExistingContext();
+    const summary = parseNodocchiText(logText, {
+      latestRating,
+      ratingDeltas: deltas,
+      existingRecords: allRecords,
     });
 
-    if (extracted.length === 0) {
-      setErrorMsg('天鳳（のどっち）の対局ログを正しく読み込めませんでした。');
+    if (summary.rows.length === 0) {
+      if (summary.skippedSanma > 0 && summary.skippedUnsupportedRoom === 0 && summary.skippedMalformed === 0) {
+        setErrorMsg(`三人麻雀（三鳳・三特など）のログ ${summary.skippedSanma} 行は未対応のためスキップされました。`);
+      } else {
+        setErrorMsg('天鳳（のどっち）の4麻（特上卓・鳳凰卓）対局ログを正しく読み込めませんでした。');
+      }
       setParsedGames([]);
       return;
     }
 
-    // のどっちは降順でコピーされることが多いため、時系列昇順に揃えてから重複・仮Rを計算
-    extracted.sort((a, b) => a.dateKey.localeCompare(b.dateKey));
-
     const seenBatchLogIds = new Set<string>();
     const seenBatchDates = new Set<string>();
+    const usedFuzzyIndices = new Set<number>();
     const tempParsed: ParsedGame[] = [];
-    let runningRating = latestRating;
 
-    extracted.forEach((item) => {
-      const candidate = { date: item.dateKey, room: item.room, rule: item.rule, rank: item.rank };
+    summary.rows.forEach((item) => {
+      const candidate = {
+        date: item.dateKey,
+        room: item.room,
+        rule: item.rule,
+        rank: item.rank,
+        startDan: item.startDan,
+        startPoint: item.startPoint,
+        rating: item.ratingAfter,
+        ratingIsEstimated: item.ratingSource !== 'actual',
+      };
       const { status, match: dupMatch } = classifyDuplicate(
         candidate,
         existingIndex,
         skippedKeys,
         seenBatchLogIds,
         seenBatchDates,
-        fuzzyMinutes
+        fuzzyMinutes,
+        usedFuzzyIndices
       );
       seenBatchDates.add(item.dateKey);
-
-      const ratingUnknown = item.ratingBefore === undefined;
-      const deltaR = Math.round(deltas[item.rank] ?? 0);
-      const baseR = Math.round(ratingUnknown ? runningRating : (item.ratingBefore as number));
-      const ratingAfter = Math.round(baseR + deltaR);
-      const selected = status === 'new';
-
-      if (selected || !ratingUnknown) {
-        runningRating = ratingAfter;
-      }
 
       tempParsed.push({
         key: `${item.dateKey}-${item.index}`,
         skipKey: makeSkipKey(candidate),
-        date: item.dateKey.replace(' ', 'T'),
+        date: item.dateIso,
         rank: item.rank,
         rule: item.rule,
         room: item.room,
         startDan: item.startDan,
         startPoint: item.startPoint,
         ratingBefore: item.ratingBefore,
-        ratingAfter,
-        ratingUnknown,
+        ratingAfter: item.ratingAfter,
+        ratingSource: item.ratingSource,
         status,
         match: dupMatch,
-        selected,
+        selected: status === 'new',
       });
     });
 
     setParsedGames(tempParsed);
-    if (failCount > 0) {
-      setErrorMsg(`${failCount} 行は解析不可または未対応の卓（一般・上級）のためスキップされました。`);
+
+    const skipParts: string[] = [];
+    if (summary.skippedSanma > 0) skipParts.push(`三人麻雀 ${summary.skippedSanma}行`);
+    if (summary.skippedUnsupportedRoom > 0) skipParts.push(`一般・上級卓など ${summary.skippedUnsupportedRoom}行`);
+    if (summary.skippedMalformed > 0) skipParts.push(`形式不一致 ${summary.skippedMalformed}行`);
+    if (skipParts.length > 0) {
+      setErrorMsg(`未対応または解析不可の行をスキップしました（${skipParts.join(' / ')}）。`);
     }
   };
 
@@ -547,14 +519,28 @@ export default function LogImport() {
         );
       }
 
-      if (toSkip.length > 0) {
+      let savedSkipCount = 0;
+      if (toSkip.length > 0 && rememberUnselectedAsSkipped) {
         const updated = addSkippedKeys(toSkip.map((g) => g.skipKey));
-        setSkippedCount(updated.size);
+        setSkippedKeysList(Array.from(updated));
+        savedSkipCount = toSkip.length;
       }
 
-      setSuccessMsg(
-        `新規 ${toImport.length} 件を登録し、${toSkip.length} 件を恒久スキップとして記録しました（次回以降は表示・登録されません）。`
-      );
+      if (toImport.length > 0 && savedSkipCount > 0) {
+        setSuccessMsg(
+          `新規 ${toImport.length} 件を登録し、${savedSkipCount} 件を恒久スキップとして記録しました（下部の「一覧・個別解除」からいつでも解除できます）。`
+        );
+      } else if (toImport.length > 0) {
+        setSuccessMsg(
+          `新規 ${toImport.length} 件を登録しました（未チェック ${toSkip.length} 件は今回のみ無視し、恒久スキップには登録していません）。`
+        );
+      } else if (savedSkipCount > 0) {
+        setSuccessMsg(
+          `${savedSkipCount} 件を恒久スキップとして記録しました（下部の「一覧・個別解除」からいつでも解除できます）。`
+        );
+      } else {
+        setSuccessMsg(`${toSkip.length} 件を今回のみスキップしました（恒久スキップには登録していません）。`);
+      }
       setLogText('');
       setParsedGames([]);
       setSourceName('');
@@ -569,19 +555,32 @@ export default function LogImport() {
 
   const handleSkipAll = () => {
     if (parsedGames.length === 0) return;
-    const updated = addSkippedKeys(parsedGames.map((g) => g.skipKey));
-    setSkippedCount(updated.size);
-    setSuccessMsg(`${parsedGames.length} 件すべてを恒久スキップとして記録しました（次回以降は表示・登録されません）。`);
+    if (rememberUnselectedAsSkipped) {
+      const updated = addSkippedKeys(parsedGames.map((g) => g.skipKey));
+      setSkippedKeysList(Array.from(updated));
+      setSuccessMsg(`${parsedGames.length} 件すべてを恒久スキップとして記録しました（下部の「一覧・個別解除」からいつでも解除できます）。`);
+    } else {
+      setSuccessMsg(`${parsedGames.length} 件を今回のみ無視しました（恒久スキップには登録していません）。`);
+    }
     setParsedGames([]);
     setSourceName('');
     setLogText('');
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
+  const handleRemoveSkippedKey = (key: string) => {
+    const updated = removeSkippedKey(key);
+    const list = Array.from(updated);
+    setSkippedKeysList(list);
+    if (list.length === 0) setShowSkippedList(false);
+    setSuccessMsg('選択したスキップ記録を1件解除しました。');
+  };
+
   const handleClearSkipped = () => {
     if (!window.confirm('恒久スキップ記録をすべて解除しますか？')) return;
     clearSkippedKeys();
-    setSkippedCount(0);
+    setSkippedKeysList([]);
+    setShowSkippedList(false);
     setSuccessMsg('スキップ記録をリセットしました。');
   };
 
@@ -646,6 +645,8 @@ export default function LogImport() {
             className="glass-input text-xs font-bold py-1 px-2 h-8 rounded-lg"
             title="同じ卓・ルール・順位でこの時間差以内の既存記録を重複候補として自動スキップします"
           >
+            <option value={15}>±15分</option>
+            <option value={25}>±25分（推奨）</option>
             <option value={30}>±30分</option>
             <option value={60}>±60分</option>
             <option value={120}>±120分</option>
@@ -801,7 +802,7 @@ export default function LogImport() {
                 disabled={importing}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-all"
               >
-                <Ban size={13} /> すべてスキップ
+                <Ban size={13} /> {rememberUnselectedAsSkipped ? 'すべて恒久スキップ' : '今回のみ無視'}
               </button>
               <button
                 type="button"
@@ -813,11 +814,25 @@ export default function LogImport() {
                 {importing
                   ? '処理中...'
                   : selectedCount > 0
-                  ? `チェックした ${selectedCount} 件を登録（残りは今後スキップ）`
-                  : '未チェック分をすべて今後スキップ'}
+                  ? rememberUnselectedAsSkipped
+                    ? `チェックした ${selectedCount} 件を登録（残りは恒久スキップ）`
+                    : `チェックした ${selectedCount} 件を登録（残りは今回のみ無視）`
+                  : rememberUnselectedAsSkipped
+                  ? '未チェック分をすべて恒久スキップ'
+                  : '今回のみ無視して閉じる'}
               </button>
             </div>
           </div>
+
+          <label className="inline-flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={rememberUnselectedAsSkipped}
+              onChange={(e) => setRememberUnselectedAsSkipped(e.target.checked)}
+              className="w-3.5 h-3.5 rounded accent-indigo-600"
+            />
+            <span>未チェックの行を「恒久スキップ」として記憶する（OFFにすると今回のみ一時的に無視します）</span>
+          </label>
 
           <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-950/70 max-h-72 overflow-y-auto">
             <table className="w-full text-xs text-left whitespace-nowrap tabular-nums">
@@ -829,7 +844,7 @@ export default function LogImport() {
                   <th className="px-3 py-2 text-center">卓</th>
                   <th className="px-3 py-2 text-center">順位</th>
                   <th className="px-3 py-2 text-center">開始段位/Pt</th>
-                  <th className="px-3 py-2 text-right">仮R</th>
+                  <th className="px-3 py-2 text-right">対局後R</th>
                   <th className="px-3 py-2">照合メモ</th>
                 </tr>
               </thead>
@@ -901,7 +916,11 @@ export default function LogImport() {
                       </td>
                       <td className="px-3 py-2 text-right font-bold text-purple-600 dark:text-purple-400">
                         R{Math.round(game.ratingAfter)}
-                        {game.ratingUnknown && (
+                        {game.ratingSource === 'actual' ? (
+                          <span className="ml-1 px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9.5px] font-bold">
+                            実測
+                          </span>
+                        ) : (
                           <span className="ml-1 text-[10px] font-normal text-slate-400">(仮)</span>
                         )}
                       </td>
@@ -918,15 +937,52 @@ export default function LogImport() {
       )}
 
       {skippedCount > 0 && (
-        <div className="flex items-center justify-end gap-2 text-[11px] text-slate-500 dark:text-slate-400 pt-1">
-          <span className="tabular-nums">恒久スキップ記録: {skippedCount}件</span>
-          <button
-            type="button"
-            onClick={handleClearSkipped}
-            className="underline underline-offset-2 hover:text-rose-500 dark:hover:text-rose-400 font-semibold"
-          >
-            リセット
-          </button>
+        <div className="space-y-2 pt-1">
+          <div className="flex flex-wrap items-center justify-end gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="tabular-nums">恒久スキップ記録: {skippedCount}件</span>
+            <button
+              type="button"
+              onClick={() => setShowSkippedList((v) => !v)}
+              className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-indigo-600 dark:hover:text-indigo-400 font-semibold"
+            >
+              <ListFilter size={12} />
+              {showSkippedList ? '一覧を閉じる' : '一覧・個別解除'}
+            </button>
+            <button
+              type="button"
+              onClick={handleClearSkipped}
+              className="underline underline-offset-2 hover:text-rose-500 dark:hover:text-rose-400 font-semibold"
+            >
+              すべてリセット
+            </button>
+          </div>
+
+          {showSkippedList && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-950/70 p-2.5 space-y-1.5 max-h-52 overflow-y-auto">
+              <div className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 px-1">
+                新しい順に表示（最大200件）— × ボタンで1件ずつ解除できます
+              </div>
+              {skippedKeysList
+                .slice(-200)
+                .reverse()
+                .map((key) => (
+                  <div
+                    key={key}
+                    className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-slate-50/90 dark:bg-slate-900/60 text-[11px] text-slate-700 dark:text-slate-200 tabular-nums"
+                  >
+                    <span className="truncate">{formatSkipKeyLabel(key)}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveSkippedKey(key)}
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 shrink-0"
+                      title="このスキップ記録を解除"
+                    >
+                      <X size={11} /> 解除
+                    </button>
+                  </div>
+                ))}
+            </div>
+          )}
         </div>
       )}
     </div>

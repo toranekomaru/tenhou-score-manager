@@ -1,4 +1,5 @@
 import { GameRecord, Rank, Room, Rule } from '../types';
+import { accumulateStableDan, computeStableDan } from './calculator';
 
 export interface ParsedDateTime {
   year: number;
@@ -85,12 +86,7 @@ function addRecordToBucket(b: BucketStats, r: GameRecord): void {
   if (r.rank >= 1 && r.rank <= 4) b.ranks[r.rank - 1] += 1;
   b.totalPt += r.delta ?? 0;
   b.totalRDelta += r.ratingDelta ?? 0;
-  if (r.rank === 1) b.sdNum += r.room === '鳳凰卓' ? 6 : 5;
-  else if (r.rank === 2) b.sdNum += r.room === '鳳凰卓' ? 3 : 2;
-  else if (r.rank === 4) {
-    b.sdNum -= 2;
-    b.sdDen += 1;
-  }
+  accumulateStableDan(b, r.room, r.rank);
 }
 
 function finalizeBucket(b: BucketStats): BucketStats {
@@ -101,7 +97,7 @@ function finalizeBucket(b: BucketStats): BucketStats {
   b.lastRate = (b.ranks[3] / b.count) * 100;
   b.avgPt = b.totalPt / b.count;
   b.totalRDelta = Math.round(b.totalRDelta);
-  b.stableDanNum = b.sdDen > 0 ? b.sdNum / b.sdDen : null;
+  b.stableDanNum = computeStableDan(b.sdNum, b.sdDen);
   b.stableDan = b.stableDanNum !== null ? b.stableDanNum.toFixed(2) : '-';
   return b;
 }

@@ -1,5 +1,5 @@
 import { Dan, GameRecord, Rank, Room, Rule } from '../types';
-import { applyDanProgress, danConfig, danOrder, rankPointTable } from './calculator';
+import { applyDanProgress, calcStableDanForRoomCounts, danConfig, danOrder, rankPointTable } from './calculator';
 
 export type SimBasis = 'all' | 'recent100' | 'recent300' | 'recent500' | 'custom';
 export type SimScope = 'matched' | 'allTables';
@@ -222,12 +222,7 @@ export function clearGoalSettings(): void {
 }
 
 export function calcStableDanByRoom(ranks: RankCounts, room: Room): number | null {
-  const r4 = ranks[3];
-  if (r4 <= 0) return null;
-  const r1 = ranks[0];
-  const r2 = ranks[1];
-  const num = room === '鳳凰卓' ? 6 * r1 + 3 * r2 - 2 * r4 : 5 * r1 + 2 * r2 - 2 * r4;
-  return num / r4;
+  return calcStableDanForRoomCounts(ranks[0], ranks[1], ranks[3], room);
 }
 
 export function summarizeRecordsForSim(

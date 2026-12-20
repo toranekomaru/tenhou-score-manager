@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { GameRecord, Room } from '../types';
+import { danOrder } from '../utils/calculator';
 import { 
   Trophy, TrendingUp, TrendingDown, Award, Sparkles, Frown, Gamepad2, Calendar,
   Flame, ShieldCheck, Skull, Hourglass, Star, ChevronUp, ChevronDown, Zap
@@ -74,12 +75,9 @@ const formatRange = (startStr: string, endStr: string) => {
   return `${start.getFullYear()}/${startFmt} 〜 ${end.getFullYear()}/${endFmt}`;
 };
 
-// 段位の順序
-const danOrder = ['4段','5段','6段','7段','8段','9段','10段'];
-
 // 段位+ポイントを通算スコアに変換（4段1500pt < 5段100pt の比較に使用）
 const danToScore = (dan: string, point: number): number => {
-  const idx = danOrder.indexOf(dan);
+  const idx = (danOrder as readonly string[]).indexOf(dan);
   if (idx < 0) return 0;
   return idx * 10000 + point;
 };

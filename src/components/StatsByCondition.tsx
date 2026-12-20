@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { GameRecord, Room, Rule } from '../types';
+import { accumulateStableDan, computeStableDan } from '../utils/calculator';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
 import { TrendingUp, TrendingDown, Award, Target, Flame, Layers } from 'lucide-react';
 
@@ -41,8 +42,7 @@ function computeStats(filtered: GameRecord[]): ComputedStats {
   let rankSum = 0;
   const ranks: [number, number, number, number] = [0, 0, 0, 0];
   let totalPt = 0;
-  let sdNum = 0;
-  let sdDen = 0;
+  const sdAcc = { sdNum: 0, sdDen: 0 };
   let totalRDelta = 0;
 
   for (let i = 0; i < count; i++) {
@@ -51,12 +51,7 @@ function computeStats(filtered: GameRecord[]): ComputedStats {
     if (r.rank >= 1 && r.rank <= 4) ranks[r.rank - 1] += 1;
     totalPt += r.delta || 0;
     totalRDelta += r.ratingDelta || 0;
-    if (r.rank === 1) sdNum += r.room === '鳳凰卓' ? 6 : 5;
-    else if (r.rank === 2) sdNum += r.room === '鳳凰卓' ? 3 : 2;
-    else if (r.rank === 4) {
-      sdNum -= 2;
-      sdDen += 1;
-    }
+    accumulateStableDan(sdAcc, r.room, r.rank);
   }
 
   const avgRank = rankSum / count;
@@ -73,7 +68,7 @@ function computeStats(filtered: GameRecord[]): ComputedStats {
   const avgPt = totalPt / count;
   totalRDelta = Math.round(totalRDelta);
   const avgRDelta = totalRDelta / count;
-  const stableDanNum = sdDen > 0 ? sdNum / sdDen : null;
+  const stableDanNum = computeStableDan(sdAcc.sdNum, sdAcc.sdDen);
   const stableDan = stableDanNum !== null ? stableDanNum.toFixed(2) : '-';
 
   return {

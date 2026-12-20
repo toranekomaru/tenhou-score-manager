@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { db } from '../db/db';
-import { Rank, Rule, Room } from '../types';
-import { Send, CheckCircle2, RotateCcw } from 'lucide-react';
+import { Dan, Rank, Rule, Room } from '../types';
+import { rankPointTable } from '../utils/calculator';
+import { Send, CheckCircle2, RotateCcw, AlertTriangle } from 'lucide-react';
 
 interface Props {
   latestRating?: number;
+  currentDan: Dan;
 }
 
 const LAST_RULE_KEY = 'tenhou_form_last_rule';
@@ -34,7 +36,7 @@ function getLocalISOString(): string {
   return new Date(Date.now() - tzoffset).toISOString().slice(0, 16);
 }
 
-export default function GameFormCompact({ latestRating }: Props) {
+export default function GameFormCompact({ latestRating, currentDan }: Props) {
   const [date, setDate] = useState(getLocalISOString());
   const [isDateModified, setIsDateModified] = useState(false);
   const [rank, setRank] = useState<Rank | null>(null);
@@ -86,15 +88,19 @@ export default function GameFormCompact({ latestRating }: Props) {
   const previewDelta =
     latestRating !== undefined && isRatingValid ? parsedRating - Math.round(latestRating) : null;
 
+  const isPhoenixBelow7Dan =
+    room === '鳳凰卓' && !rankPointTable[room]?.[rule]?.[currentDan];
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isFormValid || rank === null) return;
+    const effectiveStartDan: Dan = isPhoenixBelow7Dan ? '7段' : currentDan;
     await db.gameRecords.add({
       date,
       rank,
       rule,
       room,
-      startDan: '4段',
+      startDan: effectiveStartDan,
       rating: parsedRating,
       finalScore: 0,
     });
@@ -107,6 +113,7 @@ export default function GameFormCompact({ latestRating }: Props) {
   };
 
   return (
+    <div className="space-y-1.5">
     <form
       onSubmit={handleSubmit}
       className="flex flex-col lg:flex-row lg:items-center gap-2 w-full rounded-2xl p-2 bg-white/80 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/70 shadow-sm"
@@ -259,5 +266,14 @@ export default function GameFormCompact({ latestRating }: Props) {
         )}
       </button>
     </form>
+    {isPhoenixBelow7Dan && (
+      <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50/90 dark:bg-amber-500/10 border border-amber-300/60 dark:border-amber-500/25 text-[11px] text-amber-800 dark:text-amber-300">
+        <AlertTriangle size={12} className="shrink-0" />
+        <span>
+          現在の計算段位が <strong>{currentDan}</strong> のため、鳳凰卓は 7段配点へフォールバックされます。鳳凰卓を手入力で始める場合は「初期設定」の段位を7段以上に設定してください。
+        </span>
+      </div>
+    )}
+    </div>
   );
 }

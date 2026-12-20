@@ -1,5 +1,5 @@
 import { Dan, GameRecord, Room, Rule } from '../types';
-import { danOrder } from './calculator';
+import { accumulateStableDan, danOrder, formatStableDan } from './calculator';
 
 export type CandlestickMetric = 'rating' | 'cumulativePt' | 'point';
 export type CandlestickTimeframe = 'day' | 'week' | 'month' | 'games';
@@ -33,6 +33,7 @@ export interface CandleData {
   closeDan: Dan;
   promotions: number;
   demotions: number;
+  hasDanReset: boolean;
   smaShort: number | null;
   smaLong: number | null;
 }
@@ -310,8 +311,7 @@ export function buildCandlesticks(
     let totalRatingDelta = 0;
     let eastCount = 0;
     let southCount = 0;
-    let sdNum = 0;
-    let sdDen = 0;
+    const sdAcc = { sdNum: 0, sdDen: 0 };
     let promotions = 0;
     let demotions = 0;
     const ranks: [number, number, number, number] = [0, 0, 0, 0];
@@ -335,9 +335,7 @@ export function buildCandlesticks(
       if (r.rank >= 1 && r.rank <= 4) ranks[r.rank - 1] += 1;
       if (r.rule === '東風') eastCount += 1;
       else if (r.rule === '東南') southCount += 1;
-      if (r.rank === 1) sdNum += r.room === '鳳凰卓' ? 6 : 5;
-      else if (r.rank === 2) sdNum += r.room === '鳳凰卓' ? 3 : 2;
-      else if (r.rank === 4) { sdNum -= 2; sdDen += 1; }
+      accumulateStableDan(sdAcc, r.room, r.rank);
 
       if (!isFiltered && r.danAfter) {
         const prevDan: Dan =
@@ -347,7 +345,9 @@ export function buildCandlesticks(
       }
     }
 
-    const change = close - open;
+    const hasDanReset = promotions > 0 || demotions > 0;
+    // 段位Ptモードで昇降段リセットを伴う足は、見かけの close - open ではなく実獲得Pt(totalDelta)基準で陽線・陰線を判定
+    const change = effectiveMetric === 'point' && hasDanReset ? totalDelta : close - open;
     const count = bucket.indices.length;
 
     candles.push({
@@ -369,7 +369,7 @@ export function buildCandlesticks(
       eastCount,
       southCount,
       ranks,
-      stableDan: sdDen > 0 ? (sdNum / sdDen).toFixed(2) : '-',
+      stableDan: formatStableDan(sdAcc.sdNum, sdAcc.sdDen),
       avgRank: count > 0 ? totalRank / count : 0,
       totalDelta,
       totalRatingDelta,
@@ -377,6 +377,7 @@ export function buildCandlesticks(
       closeDan,
       promotions,
       demotions,
+      hasDanReset,
       smaShort: null,
       smaLong: null,
     });

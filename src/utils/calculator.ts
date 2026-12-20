@@ -49,6 +49,57 @@ export const danConfig: Record<string, { initial: number; promotion: number }> =
 
 export const danOrder: Dan[] = ["4段","5段","6段","7段","8段","9段","10段"];
 
+/**
+ * 対局レコードを日時昇順・同一日時は id 昇順で安定ソートする
+ */
+export function sortRecordsChronologically(records: GameRecord[]): GameRecord[] {
+  return [...records].sort((a, b) => {
+    const cmp = a.date.localeCompare(b.date);
+    if (cmp !== 0) return cmp;
+    const idA = a.id ?? Number.MAX_SAFE_INTEGER;
+    const idB = b.id ?? Number.MAX_SAFE_INTEGER;
+    return idA - idB;
+  });
+}
+
+export interface StableDanAccumulator {
+  sdNum: number;
+  sdDen: number;
+}
+
+export function accumulateStableDan(
+  acc: StableDanAccumulator,
+  room: Room,
+  rank: Rank
+): void {
+  if (rank === 1) acc.sdNum += room === '鳳凰卓' ? 6 : 5;
+  else if (rank === 2) acc.sdNum += room === '鳳凰卓' ? 3 : 2;
+  else if (rank === 4) {
+    acc.sdNum -= 2;
+    acc.sdDen += 1;
+  }
+}
+
+export function computeStableDan(sdNum: number, sdDen: number): number | null {
+  return sdDen > 0 ? sdNum / sdDen : null;
+}
+
+export function formatStableDan(sdNum: number, sdDen: number): string {
+  const val = computeStableDan(sdNum, sdDen);
+  return val !== null ? val.toFixed(2) : '-';
+}
+
+export function calcStableDanForRoomCounts(
+  r1: number,
+  r2: number,
+  r4: number,
+  room: Room
+): number | null {
+  if (r4 <= 0) return null;
+  const num = room === '鳳凰卓' ? 6 * r1 + 3 * r2 - 2 * r4 : 5 * r1 + 2 * r2 - 2 * r4;
+  return num / r4;
+}
+
 export function calculateDanPoint(room: Room, rule: Rule, dan: Dan, rank: Rank): number {
   const table = rankPointTable[room]?.[rule]?.[dan];
   if (!table) return 0;
@@ -113,14 +164,16 @@ export function calculateHistory(records: GameRecord[], initialDan: Dan, initial
     const delta = calculateDanPoint(record.room, record.rule, effectiveDan, record.rank);
     const result = applyDanProgress(effectiveDan, basePoint, delta);
 
-    // 対局前R: 先頭対局にログ由来のratingBeforeがあれば初期設定を無視して使用し、2戦目以降は前局Rと連続させる
+    // 対局前R: ログ由来のratingBeforeがあれば2戦目以降も含めて優先し、未保持の手入力行は前局Rまたは初期設定から連続させる
     const currentRating = Math.round(record.rating);
+    const hasLogRatingBefore =
+      record.ratingBefore !== undefined && Number.isFinite(record.ratingBefore);
     const prevRating = Math.round(
-      index > 0
+      hasLogRatingBefore
+        ? (record.ratingBefore as number)
+        : index > 0
         ? records[index - 1].rating
-        : (record.ratingBefore !== undefined && Number.isFinite(record.ratingBefore)
-            ? record.ratingBefore
-            : initialRating)
+        : initialRating
     );
     const ratingDelta = currentRating - prevRating;
 

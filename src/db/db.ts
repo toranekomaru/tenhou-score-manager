@@ -16,6 +16,7 @@ db.version(2).stores({
   settings: 'id'
 });
 
+// 既存ユーザーの IndexedDB マイグレーション互換性維持のため v3 定義を保持
 db.version(3).stores({
   gameRecords: '++id, date, startDan, room, rule, aiEvaluation',
   settings: 'id'
