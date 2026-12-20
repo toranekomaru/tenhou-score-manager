@@ -114,13 +114,15 @@ export function calculateHistory(records: GameRecord[], initialDan: Dan, initial
     const result = applyDanProgress(effectiveDan, basePoint, delta);
 
     // 対局前R: 先頭対局にログ由来のratingBeforeがあれば初期設定を無視して使用し、2戦目以降は前局Rと連続させる
-    const prevRating =
+    const currentRating = Math.round(record.rating);
+    const prevRating = Math.round(
       index > 0
         ? records[index - 1].rating
         : (record.ratingBefore !== undefined && Number.isFinite(record.ratingBefore)
             ? record.ratingBefore
-            : initialRating);
-    const ratingDelta = record.rating - prevRating;
+            : initialRating)
+    );
+    const ratingDelta = currentRating - prevRating;
 
     const mappedRecord = {
       ...record,
@@ -130,7 +132,7 @@ export function calculateHistory(records: GameRecord[], initialDan: Dan, initial
       delta,
       danAfter: result.dan,
       pointAfter: result.point,
-      ratingAfter: record.rating,
+      ratingAfter: currentRating,
       ratingDelta,
     };
 

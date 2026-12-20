@@ -71,6 +71,7 @@ function computeStats(filtered: GameRecord[]): ComputedStats {
   const lastRate = rankRates[3];
   const avoidLastRate = 100 - lastRate;
   const avgPt = totalPt / count;
+  totalRDelta = Math.round(totalRDelta);
   const avgRDelta = totalRDelta / count;
   const stableDanNum = sdDen > 0 ? sdNum / sdDen : null;
   const stableDan = stableDanNum !== null ? stableDanNum.toFixed(2) : '-';
@@ -398,7 +399,7 @@ const StatsByCondition = React.memo(function StatsByCondition({ records }: Props
                   s.totalRDelta >= 0 ? 'text-purple-600 dark:text-purple-400' : 'text-rose-600 dark:text-rose-400'
                 }`}
               >
-                {s.totalRDelta > 0 ? `+${s.totalRDelta.toFixed(1)}` : s.totalRDelta.toFixed(1)}
+                {s.totalRDelta > 0 ? `+${s.totalRDelta}` : s.totalRDelta}
                 <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 ml-1">R</span>
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums flex items-center justify-between">

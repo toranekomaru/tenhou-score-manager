@@ -80,11 +80,11 @@ export default function GameFormCompact({ latestRating }: Props) {
   };
 
   const parsedRating = rating.trim() === '' ? NaN : Number(rating);
-  const isRatingValid = Number.isFinite(parsedRating) && parsedRating >= 0 && parsedRating <= 3000;
+  const isRatingValid = Number.isInteger(parsedRating) && parsedRating >= 0 && parsedRating <= 3000;
   const isFormValid = rank !== null && isRatingValid && date.trim() !== '';
 
   const previewDelta =
-    latestRating !== undefined && isRatingValid ? parsedRating - latestRating : null;
+    latestRating !== undefined && isRatingValid ? parsedRating - Math.round(latestRating) : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -188,11 +188,12 @@ export default function GameFormCompact({ latestRating }: Props) {
             </span>
             <input
               type="number"
-              step="0.1"
+              step="1"
+              inputMode="numeric"
               min={0}
               max={3000}
               value={rating}
-              placeholder={latestRating !== undefined ? String(latestRating) : '対局後R'}
+              placeholder={latestRating !== undefined ? String(Math.round(latestRating)) : '対局後R'}
               onChange={(e) => setRating(e.target.value)}
               aria-label="対局後レーティング"
               className="glass-input w-full h-9 pl-6 pr-2 text-xs md:text-sm font-extrabold tabular-nums rounded-xl"
@@ -208,7 +209,7 @@ export default function GameFormCompact({ latestRating }: Props) {
                   : 'bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
               }`}
             >
-              {previewDelta > 0 ? `+${previewDelta.toFixed(1)}` : previewDelta.toFixed(1)}
+              {previewDelta > 0 ? `+${previewDelta}` : previewDelta}
             </span>
           )}
         </div>

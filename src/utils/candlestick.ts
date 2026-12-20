@@ -203,9 +203,11 @@ export function buildCandlesticks(
   if (effectiveMetric === 'rating') {
     initialValue = isFiltered
       ? 0
-      : firstRec.ratingBefore !== undefined && Number.isFinite(firstRec.ratingBefore)
-      ? firstRec.ratingBefore
-      : initialRating;
+      : Math.round(
+          firstRec.ratingBefore !== undefined && Number.isFinite(firstRec.ratingBefore)
+            ? firstRec.ratingBefore
+            : initialRating
+        );
   } else if (effectiveMetric === 'point') {
     initialValue =
       firstRec.startPoint !== undefined && Number.isFinite(firstRec.startPoint)
@@ -224,7 +226,7 @@ export function buildCandlesticks(
         runningValue += r.ratingDelta ?? 0;
         valuesAfter[i] = runningValue;
       } else {
-        valuesAfter[i] = r.ratingAfter ?? r.rating;
+        valuesAfter[i] = Math.round(r.ratingAfter ?? r.rating);
       }
     } else if (effectiveMetric === 'point') {
       valuesAfter[i] = r.pointAfter ?? runningValue + (r.delta ?? 0);

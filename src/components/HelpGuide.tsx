@@ -20,6 +20,7 @@ import {
   Activity,
   Calculator,
   BookOpen,
+  Target,
 } from 'lucide-react';
 import { rankPointTable, danOrder, danConfig } from '../utils/calculator';
 
@@ -128,10 +129,10 @@ const SCREEN_GUIDES = [
   },
   {
     icon: <CalendarRange size={16} className="text-purple-600 dark:text-purple-400" />,
-    name: '曜日別集計',
-    role: '曜日ごとの得意・不得意',
+    name: '曜日・時間・打数（傾向分析）',
+    role: '曜日・時間帯・1日の打数・セッション傾向',
     detail:
-      '月〜日の成績を比較し、最も得意・苦手な曜日（平均順位）と最多対局曜日をハイライト表示。東風・東南での絞り込みにも対応しています。',
+      '「曜日別」「時間帯別（24時間グラフ・6時間帯・曜日×時間帯ヒートマップ）」「1日の打数・セッション（何戦目か・打ちすぎ日・ラス後ティルト分析・直近セッション一覧）」を切り替え可能。全卓/鳳凰/特上・ルール・期間での絞り込みや、4:00区切り・休憩判定間隔の調整にも対応しています。',
   },
   {
     icon: <Trophy size={16} className="text-amber-600 dark:text-amber-400" />,
@@ -141,11 +142,18 @@ const SCREEN_GUIDES = [
       '鳳凰卓と特上卓を完全に分けて計算します。上部の2枚カードをクリックすると、選択した卓の連続記録・マイルストーン（最高/最低R・段位PT）・日/週/月別ランキングに切り替わります。',
   },
   {
-    icon: <Settings size={16} className="text-slate-600 dark:text-slate-300" />,
-    name: '初期設定',
-    role: '計算の起点と仮R設定',
+    icon: <Target size={16} className="text-indigo-600 dark:text-indigo-400" />,
+    name: '昇段試算（シミュレーター／目標トラッカー）',
+    role: '昇降段の確率・均衡ライン・目標管理',
     detail:
-      '手入力のみで始める場合の起点となる「初期段位・初期Pt・初期R」と、R省略ログ取込時に使う「仮レート増減設定（1〜4位）」を設定できます（のどっちログから始める場合は初期段位・Pt・Rの設定は不要です）。',
+      '現在Ptから昇段・降段までの残りPtや連続回数、期待Pt/戦、EV=0の均衡ライン（許容ラス率・必要トップ率）を表示。目標段位・目標R・期限・月間打数目標の進捗管理に加え、マルコフ連鎖による昇降段確率グラフ、着順シナリオ電卓、段位別ロードマップを確認できます（上部Pointsバーのクリックでも移動できます）。',
+  },
+  {
+    icon: <Settings size={16} className="text-slate-600 dark:text-slate-300" />,
+    name: '初期設定・バックアップ',
+    role: '計算の起点・仮R設定・JSONバックアップ/復元',
+    detail:
+      '手入力用の「初期段位・初期Pt・初期R」と仮レート増減設定に加え、全対局・設定・目標トラッカー・恒久スキップ記録を丸ごと書き出し／復元できるJSONバックアップ（完全復元・差分追加）とDB全削除を行えます。',
   },
 ];
 
@@ -385,7 +393,7 @@ const HelpGuide = React.memo(function HelpGuide() {
         <div className="space-y-1">
           <div className="font-extrabold">データ保存と注意事項</div>
           <p className="leading-relaxed text-amber-800/90 dark:text-amber-200/90">
-            すべての対局データはお使いのブラウザ内（<strong>IndexedDB</strong>）に保存され、外部サーバーへ送信されません。ブラウザの「閲覧データ・サイトデータの削除」を行うと記録が消去されるためご注意ください。なお、テーマ・前回選択した卓／ルール・プレイヤー名・恒久スキップ記録は <strong>localStorage</strong> に保存されます。
+            すべての対局データはお使いのブラウザ内（<strong>IndexedDB</strong>）に保存され、外部サーバーへ送信されません。ブラウザの「閲覧データ・サイトデータの削除」を行うと記録が消去されるため、「初期設定」タブの <strong>JSONバックアップ保存</strong> で定期的に控えを取ることをおすすめします。なお、テーマ・目標トラッカー・前回選択した卓／ルール・プレイヤー名・恒久スキップ記録は <strong>localStorage</strong> に保存されます。
           </p>
         </div>
       </div>

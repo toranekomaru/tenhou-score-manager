@@ -12,9 +12,10 @@ import {
   CalendarRange,
   CandlestickChart as CandlestickChartIcon,
   HelpCircle,
+  Target,
 } from 'lucide-react';
 import { db, initializeSettings } from './db/db';
-import { calculateHistory } from './utils/calculator';
+import { calculateHistory, danConfig } from './utils/calculator';
 import GameFormCompact from './components/GameFormCompact';
 import GameList from './components/GameList';
 import PerformanceComment from './components/PerformanceComment';
@@ -26,15 +27,17 @@ import StatsByDayOfWeek from './components/StatsByDayOfWeek';
 import SettingsPanel from './components/Settings';
 import RecordsRoom from './components/RecordsRoom';
 import HelpGuide from './components/HelpGuide';
+import DanSimulator from './components/DanSimulator';
 
-type Tab = 'list' | 'stats' | 'candlestick' | 'dayofweek' | 'records' | 'settings' | 'help';
+type Tab = 'list' | 'stats' | 'candlestick' | 'dayofweek' | 'records' | 'simulator' | 'settings' | 'help';
 
 const NAV_ITEMS: { id: Tab; icon: React.ReactNode; label: string; shortLabel: string }[] = [
   { id: 'list', icon: <List size={16} />, label: '対局履歴', shortLabel: '履歴' },
   { id: 'stats', icon: <BarChart3 size={16} />, label: '基本集計', shortLabel: '集計' },
   { id: 'candlestick', icon: <CandlestickChartIcon size={16} />, label: 'ロウソク足', shortLabel: 'チャート' },
-  { id: 'dayofweek', icon: <CalendarRange size={16} />, label: '曜日別集計', shortLabel: '曜日' },
+  { id: 'dayofweek', icon: <CalendarRange size={16} />, label: '曜日・時間・打数', shortLabel: '傾向' },
   { id: 'records', icon: <Trophy size={16} />, label: '記録室', shortLabel: '記録' },
+  { id: 'simulator', icon: <Target size={16} />, label: '昇段試算', shortLabel: '試算' },
   { id: 'settings', icon: <Settings size={16} />, label: '初期設定', shortLabel: '設定' },
   { id: 'help', icon: <HelpCircle size={16} />, label: '使い方', shortLabel: 'ガイド' },
 ];
@@ -75,6 +78,10 @@ function App() {
   }
 
   const lastRecord = records.length > 0 ? records[records.length - 1] : null;
+  const currentDan = lastRecord?.danAfter ?? settings.currentDan;
+  const currentPoint = lastRecord?.pointAfter ?? settings.currentPoint;
+  const currentPromoPt = danConfig[currentDan].promotion;
+  const danProgressPct = Math.max(0, Math.min(100, (currentPoint / currentPromoPt) * 100));
 
   return (
     <div className="min-h-screen">
@@ -109,15 +116,26 @@ function App() {
               </div>
             </div>
             <div className="w-px h-6 md:h-8 bg-slate-300/80 dark:bg-slate-700" />
-            <div className="text-center w-1/3 md:w-auto">
+            <button
+              type="button"
+              onClick={() => setActiveTab('simulator')}
+              title={`昇段ラインまであと ${Math.max(0, currentPromoPt - currentPoint)}pt（クリックで昇段・降段シミュレーターを開く）`}
+              className="text-center w-1/3 md:w-auto rounded-lg px-1.5 py-0.5 -mx-1.5 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 transition-colors"
+            >
               <div className="text-[10px] text-cyan-600 dark:text-cyan-400 font-bold uppercase tracking-widest mb-0.5">
                 Points
               </div>
               <div className="font-extrabold text-slate-800 dark:text-slate-100 text-lg md:text-xl leading-none">
-                {lastRecord ? lastRecord.pointAfter : settings.currentPoint}
+                {currentPoint}
                 <span className="text-[10px] md:text-xs font-semibold text-slate-500 dark:text-slate-400 ml-0.5">pt</span>
               </div>
-            </div>
+              <div className="mt-1 h-1 w-full min-w-[64px] rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-500 transition-all"
+                  style={{ width: `${danProgressPct}%` }}
+                />
+              </div>
+            </button>
             <div className="w-px h-6 md:h-8 bg-slate-300/80 dark:bg-slate-700" />
             <div className="text-center w-1/3 md:w-auto">
               <div className="text-[10px] text-purple-600 dark:text-purple-400 font-bold uppercase tracking-widest mb-0.5">
@@ -125,7 +143,7 @@ function App() {
               </div>
               <div className="font-extrabold text-slate-800 dark:text-slate-100 text-lg md:text-xl leading-none">
                 <span className="text-[10px] md:text-xs font-semibold text-slate-500 dark:text-slate-400 mr-0.5">R</span>
-                {lastRecord ? lastRecord.ratingAfter : settings.currentRating}
+                {Math.round(lastRecord ? (lastRecord.ratingAfter ?? lastRecord.rating) : settings.currentRating)}
               </div>
             </div>
           </div>
@@ -226,9 +244,11 @@ function App() {
         {activeTab === 'dayofweek' && (
           <div className="glass-panel p-4 md:p-6">
             <h2 className="text-base font-extrabold mb-4 flex items-center gap-2 text-slate-800 dark:text-slate-100 border-b border-slate-200 dark:border-slate-800 pb-3">
-              <CalendarRange size={18} className="text-indigo-500 dark:text-indigo-400" /> 曜日別集計
+              <CalendarRange size={18} className="text-indigo-500 dark:text-indigo-400" /> 曜日・時間帯・セッション分析
             </h2>
-            <StatsByDayOfWeek records={records} />
+            <ErrorBoundary>
+              <StatsByDayOfWeek records={records} />
+            </ErrorBoundary>
           </div>
         )}
 
@@ -241,11 +261,22 @@ function App() {
           </div>
         )}
 
+        {activeTab === 'simulator' && (
+          <div className="glass-panel p-4 md:p-6">
+            <h2 className="text-base font-extrabold mb-4 flex items-center gap-2 text-slate-800 dark:text-slate-100 border-b border-slate-200 dark:border-slate-800 pb-3">
+              <Target size={18} className="text-indigo-500 dark:text-indigo-400" /> 昇段・降段シミュレーター / 目標トラッカー
+            </h2>
+            <ErrorBoundary>
+              <DanSimulator records={records} settings={settings} />
+            </ErrorBoundary>
+          </div>
+        )}
+
         {activeTab === 'settings' && (
-          <div className="max-w-lg mx-auto">
+          <div className="max-w-2xl mx-auto">
             <div className="glass-panel p-4 md:p-6">
               <h2 className="text-base font-extrabold mb-4 flex items-center gap-2 text-slate-800 dark:text-slate-100 border-b border-slate-200 dark:border-slate-800 pb-3">
-                <User size={18} className="text-indigo-500 dark:text-indigo-400" /> 初期設定
+                <User size={18} className="text-indigo-500 dark:text-indigo-400" /> 初期設定・バックアップ
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mb-5 leading-relaxed">
                 手入力のみで始める場合の起点となる値です。「のどっち」のログを貼り付けて取り込む場合は、ログ内の段位・Pt・Rが優先され初期設定は無視されるため、設定不要です。
@@ -266,7 +297,7 @@ function App() {
 
       {/* ===== ⑤ モバイル用ボトムナビゲーション ===== */}
       <div className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl border-t border-slate-200 dark:border-slate-800">
-        <nav className="grid grid-cols-7 gap-0.5 px-1 py-2">
+        <nav className="grid grid-cols-8 gap-0.5 px-1 py-2">
           {NAV_ITEMS.map((item) => (
             <button
               key={item.id}
@@ -278,7 +309,7 @@ function App() {
               }`}
             >
               <div className="mb-0.5">{item.icon}</div>
-              <span className="text-[9.5px] font-bold leading-tight truncate max-w-full px-0.5">
+              <span className="text-[9px] font-bold leading-tight truncate max-w-full px-0.5">
                 {item.shortLabel}
               </span>
             </button>

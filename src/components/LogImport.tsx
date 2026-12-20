@@ -143,10 +143,11 @@ export default function LogImport() {
     const allRecords = await db.gameRecords.orderBy('date').toArray();
     const existingIndex = buildExistingIndex(allRecords);
     const skippedKeys = loadSkippedKeys();
-    const latestRating =
+    const latestRating = Math.round(
       allRecords.length > 0
         ? allRecords[allRecords.length - 1].rating
-        : settings?.currentRating ?? 1500;
+        : settings?.currentRating ?? 1500
+    );
     const latestDan: Dan =
       allRecords.length > 0
         ? allRecords[allRecords.length - 1].startDan
@@ -203,9 +204,9 @@ export default function LogImport() {
       seenBatchDates.add(dateKey);
 
       const hasExplicitRating = typeof g.rating === 'number' && isFinite(g.rating) && g.rating > 0;
-      const deltaR = deltas[rank] ?? 0;
-      const ratingBefore = hasExplicitRating ? (g.rating as number) - deltaR : runningRating;
-      const ratingAfter = hasExplicitRating ? (g.rating as number) : runningRating + deltaR;
+      const deltaR = Math.round(deltas[rank] ?? 0);
+      const ratingBefore = Math.round(hasExplicitRating ? (g.rating as number) - deltaR : runningRating);
+      const ratingAfter = Math.round(hasExplicitRating ? (g.rating as number) : runningRating + deltaR);
 
       const selected = status === 'new';
       if (selected) runningRating = ratingAfter;
@@ -229,8 +230,8 @@ export default function LogImport() {
         room: roomVal,
         startDan,
         startPoint,
-        ratingBefore: hasExplicitRating ? Math.round(ratingBefore * 10) / 10 : undefined,
-        ratingAfter: Math.round(ratingAfter * 10) / 10,
+        ratingBefore: hasExplicitRating ? ratingBefore : undefined,
+        ratingAfter,
         ratingUnknown: !hasExplicitRating,
         status,
         match,
@@ -250,8 +251,8 @@ export default function LogImport() {
         if (g.selected) running = g.ratingAfter;
         return g;
       }
-      const deltaR = deltas[g.rank] ?? 0;
-      const ratingAfter = Math.round((running + deltaR) * 10) / 10;
+      const deltaR = Math.round(deltas[g.rank] ?? 0);
+      const ratingAfter = Math.round(running + deltaR);
       if (g.selected) running = ratingAfter;
       return { ...g, ratingAfter };
     });
@@ -485,9 +486,9 @@ export default function LogImport() {
       seenBatchDates.add(item.dateKey);
 
       const ratingUnknown = item.ratingBefore === undefined;
-      const deltaR = deltas[item.rank] ?? 0;
-      const baseR = ratingUnknown ? runningRating : (item.ratingBefore as number);
-      const ratingAfter = Math.round((baseR + deltaR) * 10) / 10;
+      const deltaR = Math.round(deltas[item.rank] ?? 0);
+      const baseR = Math.round(ratingUnknown ? runningRating : (item.ratingBefore as number));
+      const ratingAfter = Math.round(baseR + deltaR);
       const selected = status === 'new';
 
       if (selected || !ratingUnknown) {
@@ -899,7 +900,7 @@ export default function LogImport() {
                         )}
                       </td>
                       <td className="px-3 py-2 text-right font-bold text-purple-600 dark:text-purple-400">
-                        R{game.ratingAfter.toFixed(1)}
+                        R{Math.round(game.ratingAfter)}
                         {game.ratingUnknown && (
                           <span className="ml-1 text-[10px] font-normal text-slate-400">(仮)</span>
                         )}

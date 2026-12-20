@@ -1,224 +1,227 @@
 import React, { useMemo, useState } from 'react';
-import { GameRecord } from '../types';
+import {
+  ResponsiveContainer,
+  ComposedChart,
+  Bar,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ReferenceLine,
+} from 'recharts';
+import { CalendarRange, Clock, Flame } from 'lucide-react';
+import { GameRecord, Room, Rule } from '../types';
+import { buildDayOfWeekStats } from '../utils/timeSessionStats';
+import {
+  StatsBucketTable,
+  HourlyAnalysisView,
+  SessionAnalysisView,
+} from './StatsByTimeAndSession';
 
 interface Props {
   records: GameRecord[];
 }
 
-const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土'] as const;
-const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0]; // 月〜日
+type ViewTab = 'dayofweek' | 'hourly' | 'session';
+type RoomFilter = '全卓' | Room;
+type RuleFilter = 'すべて' | Rule;
+type LimitFilter = 'all' | 300 | 500;
 
-type RuleKey = 'both' | 'east' | 'south';
-
-interface DayStats {
-  count: number;
-  eastCount: number;
-  southCount: number;
-  totalRank: number;
-  ranks: [number, number, number, number];
-  totalPt: number;
-  totalRDelta: number;
-  sdNum: number;
-  sdDen: number;
+interface DayTooltipPayload {
+  payload?: { label?: string; count?: number; avgRank?: number | null; topRate?: number; lastRate?: number; totalPt?: number };
 }
 
-function emptyStats(): DayStats {
-  return {
-    count: 0,
-    eastCount: 0,
-    southCount: 0,
-    totalRank: 0,
-    ranks: [0, 0, 0, 0],
-    totalPt: 0,
-    totalRDelta: 0,
-    sdNum: 0,
-    sdDen: 0,
-  };
-}
-
-function StatsRow({
-  label,
-  d,
-  highlight,
-}: {
-  label: string;
-  d: DayStats;
-  highlight: boolean;
-}) {
-  if (d.count === 0) {
-    return (
-      <tr className={highlight ? 'bg-slate-50/40 dark:bg-slate-900/25' : ''}>
-        <td className="px-3 py-2.5 text-left text-xs font-bold text-slate-500 dark:text-slate-400">{label}</td>
-        <td colSpan={11} className="px-3 py-2.5 text-center text-xs text-slate-400">
-          データなし
-        </td>
-      </tr>
-    );
-  }
-
-  const avgRank = d.totalRank / d.count;
-  const topRate = (d.ranks[0] / d.count) * 100;
-  const rentaiRate = ((d.ranks[0] + d.ranks[1]) / d.count) * 100;
-  const lastRate = (d.ranks[3] / d.count) * 100;
-  const avgPt = d.totalPt / d.count;
-  const stableDan = d.sdDen > 0 ? (d.sdNum / d.sdDen).toFixed(2) : '-';
-
+function DayTooltip({ active, payload }: { active?: boolean; payload?: DayTooltipPayload[] }) {
+  if (!active || !payload || payload.length === 0 || !payload[0].payload) return null;
+  const p = payload[0].payload;
+  if (!p.count) return null;
   return (
-    <tr
-      className={`transition-colors hover:bg-slate-100/70 dark:hover:bg-slate-800/40 tabular-nums ${
-        highlight ? 'bg-slate-50/40 dark:bg-slate-900/25' : ''
-      }`}
-    >
-      <td className="px-3 py-2.5 text-left text-xs font-bold text-slate-800 dark:text-slate-100">{label}</td>
-      <td className="px-3 py-2.5 text-right text-xs font-semibold text-slate-700 dark:text-slate-200">{d.count}</td>
-      <td className="px-3 py-2.5 text-right text-xs text-slate-500 dark:text-slate-400">
-        {d.eastCount}/{d.southCount}
-      </td>
-      <td className="px-3 py-2.5 text-right text-xs font-bold text-slate-800 dark:text-slate-100">
-        {avgRank.toFixed(2)}
-      </td>
-      <td className="px-3 py-2.5 text-center text-xs text-slate-600 dark:text-slate-300">
-        {d.ranks.join('-')}
-      </td>
-      <td className="px-3 py-2.5 text-right text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-        {topRate.toFixed(1)}%
-      </td>
-      <td className="px-3 py-2.5 text-right text-xs font-semibold text-cyan-600 dark:text-cyan-400">
-        {rentaiRate.toFixed(1)}%
-      </td>
-      <td className="px-3 py-2.5 text-right text-xs font-semibold text-rose-600 dark:text-rose-400">
-        {lastRate.toFixed(1)}%
-      </td>
-      <td className="px-3 py-2.5 text-right text-xs font-bold text-indigo-600 dark:text-indigo-400">
-        {stableDan}
-      </td>
-      <td
-        className={`px-3 py-2.5 text-right text-xs font-bold ${
-          d.totalPt >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-        }`}
-      >
-        {d.totalPt > 0 ? `+${d.totalPt}` : d.totalPt}
-      </td>
-      <td
-        className={`px-3 py-2.5 text-right text-xs font-bold ${
-          d.totalRDelta >= 0 ? 'text-purple-600 dark:text-purple-400' : 'text-rose-600 dark:text-rose-400'
-        }`}
-      >
-        {d.totalRDelta > 0 ? `+${d.totalRDelta.toFixed(1)}` : d.totalRDelta.toFixed(1)}
-      </td>
-      <td
-        className={`px-3 py-2.5 text-right text-xs font-bold ${
-          avgPt >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-        }`}
-      >
-        {avgPt > 0 ? `+${avgPt.toFixed(1)}` : avgPt.toFixed(1)}
-      </td>
-    </tr>
+    <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 shadow-lg px-3 py-2 text-xs tabular-nums space-y-1">
+      <div className="font-extrabold text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-800 pb-1">
+        {p.label}
+      </div>
+      <div className="flex justify-between gap-4">
+        <span className="text-slate-500 dark:text-slate-400">対局数</span>
+        <span className="font-bold text-slate-800 dark:text-slate-100">{p.count}戦</span>
+      </div>
+      {p.avgRank !== null && p.avgRank !== undefined && (
+        <div className="flex justify-between gap-4">
+          <span className="text-slate-500 dark:text-slate-400">平均順位</span>
+          <span className="font-extrabold text-slate-800 dark:text-slate-100">{p.avgRank.toFixed(2)}</span>
+        </div>
+      )}
+      {p.topRate !== undefined && (
+        <div className="flex justify-between gap-4">
+          <span className="text-slate-500 dark:text-slate-400">トップ / ラス</span>
+          <span className="font-bold text-slate-700 dark:text-slate-200">
+            {p.topRate.toFixed(1)}% / {(p.lastRate ?? 0).toFixed(1)}%
+          </span>
+        </div>
+      )}
+    </div>
   );
 }
 
 const StatsByDayOfWeek = React.memo(function StatsByDayOfWeek({ records }: Props) {
-  const [selectedRule, setSelectedRule] = useState<RuleKey>('both');
+  const [view, setView] = useState<ViewTab>('dayofweek');
+  const [roomFilter, setRoomFilter] = useState<RoomFilter>('全卓');
+  const [ruleFilter, setRuleFilter] = useState<RuleFilter>('すべて');
+  const [limit, setLimit] = useState<LimitFilter>('all');
+  const [dayRolloverHour, setDayRolloverHour] = useState<number>(4);
+  const [sessionGapMinutes, setSessionGapMinutes] = useState<number>(90);
 
-  const dayData = useMemo(() => {
-    const east: DayStats[] = Array.from({ length: 7 }, emptyStats);
-    const south: DayStats[] = Array.from({ length: 7 }, emptyStats);
-    const both: DayStats[] = Array.from({ length: 7 }, emptyStats);
-    const dowCache = new Map<string, number>();
+  const filteredRecords = useMemo(() => {
+    const byCond = records.filter(
+      (r) =>
+        (roomFilter === '全卓' || r.room === roomFilter) &&
+        (ruleFilter === 'すべて' || r.rule === ruleFilter)
+    );
+    return limit === 'all' ? byCond : byCond.slice(-limit);
+  }, [records, roomFilter, ruleFilter, limit]);
 
-    for (let i = 0; i < records.length; i++) {
-      const r = records[i];
-      const dayKey = r.date.slice(0, 10);
-      let dow = dowCache.get(dayKey);
-      if (dow === undefined) {
-        dow = new Date(r.date).getDay();
-        dowCache.set(dayKey, dow);
-      }
-      const isEast = r.rule === '東風';
-      const target = isEast ? east[dow] : south[dow];
-      const btarget = both[dow];
+  const dowStats = useMemo(
+    () => buildDayOfWeekStats(filteredRecords, dayRolloverHour),
+    [filteredRecords, dayRolloverHour]
+  );
 
-      for (const d of [target, btarget]) {
-        d.count += 1;
-        d.totalRank += r.rank;
-        if (r.rank >= 1 && r.rank <= 4) d.ranks[r.rank - 1] += 1;
-        d.totalPt += r.delta || 0;
-        d.totalRDelta += r.ratingDelta || 0;
-        if (r.rank === 1) d.sdNum += r.room === '鳳凰卓' ? 6 : 5;
-        else if (r.rank === 2) d.sdNum += r.room === '鳳凰卓' ? 3 : 2;
-        else if (r.rank === 4) {
-          d.sdNum -= 2;
-          d.sdDen += 1;
-        }
-      }
-      if (isEast) {
-        target.eastCount += 1;
-        btarget.eastCount += 1;
-      } else {
-        target.southCount += 1;
-        btarget.southCount += 1;
-      }
-    }
-
-    return { east, south, both };
-  }, [records]);
-
-  const data = dayData[selectedRule];
-
-  const summary = useMemo(() => {
-    let bestDay = -1;
-    let bestAvg = Infinity;
-    let worstDay = -1;
-    let worstAvg = -Infinity;
-    let busiestDay = -1;
-    let busiestCount = 0;
-
-    for (const dow of DAY_ORDER) {
-      const d = data[dow];
-      if (d.count === 0) continue;
-      const avg = d.totalRank / d.count;
-      if (avg < bestAvg) {
-        bestAvg = avg;
-        bestDay = dow;
-      }
-      if (avg > worstAvg) {
-        worstAvg = avg;
-        worstDay = dow;
-      }
-      if (d.count > busiestCount) {
-        busiestCount = d.count;
-        busiestDay = dow;
-      }
-    }
-    return { bestDay, bestAvg, worstDay, worstAvg, busiestDay, busiestCount };
-  }, [data]);
+  const dowChartData = useMemo(
+    () =>
+      dowStats.rows.map((r) => ({
+        name: r.subLabel ?? r.label,
+        label: r.label,
+        count: r.count,
+        avgRank: r.avgRank !== null ? Number(r.avgRank.toFixed(2)) : null,
+        topRate: r.topRate,
+        lastRate: r.lastRate,
+        totalPt: r.totalPt,
+      })),
+    [dowStats.rows]
+  );
 
   if (records.length === 0) {
     return (
       <div className="py-14 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/30">
         <p className="text-sm font-bold text-slate-600 dark:text-slate-300">データがありません</p>
+        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+          対局を記録すると曜日別・時間帯別・セッション別分析が表示されます。
+        </p>
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
-      {/* ===== コントロールバー ===== */}
+      {/* ===== ビュー切替 ===== */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
-        <div className="inline-flex bg-slate-200/80 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-300/60 dark:border-slate-700/60">
-          {(
-            [
-              { id: 'both', label: '全ルール' },
-              { id: 'east', label: '東風のみ' },
-              { id: 'south', label: '東南のみ' },
-            ] as { id: RuleKey; label: string }[]
-          ).map((opt) => (
+        <div className="inline-flex flex-wrap bg-slate-200/80 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-300/60 dark:border-slate-700/60">
+          {([
+            { id: 'dayofweek', label: '曜日別', icon: <CalendarRange size={13} /> },
+            { id: 'hourly', label: '時間帯別', icon: <Clock size={13} /> },
+            { id: 'session', label: '1日の打数・セッション', icon: <Flame size={13} /> },
+          ] as { id: ViewTab; label: string; icon: React.ReactNode }[]).map((opt) => (
             <button
               key={opt.id}
-              onClick={() => setSelectedRule(opt.id)}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                selectedRule === opt.id
+              type="button"
+              onClick={() => setView(opt.id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                view === opt.id
                   ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              {opt.icon}
+              <span>{opt.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* 日区切り・セッション分割オプション */}
+        {view !== 'hourly' && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+            <label className="inline-flex items-center gap-1.5">
+              <span className="text-slate-500 dark:text-slate-400">日付区切り:</span>
+              <select
+                value={dayRolloverHour}
+                onChange={(e) => setDayRolloverHour(Number(e.target.value))}
+                className="glass-input text-xs font-bold py-1 px-2 rounded-lg"
+                title="深夜の連続対局を同日として扱うための区切り時刻"
+              >
+                <option value={0}>0:00</option>
+                <option value={4}>4:00（深夜同日）</option>
+                <option value={5}>5:00（深夜同日）</option>
+              </select>
+            </label>
+            {view === 'session' && (
+              <label className="inline-flex items-center gap-1.5">
+                <span className="text-slate-500 dark:text-slate-400">休憩判定:</span>
+                <select
+                  value={sessionGapMinutes}
+                  onChange={(e) => setSessionGapMinutes(Number(e.target.value))}
+                  className="glass-input text-xs font-bold py-1 px-2 rounded-lg"
+                  title="対局間隔がこの分数を超えたら別セッションとして区切ります"
+                >
+                  <option value={60}>60分超</option>
+                  <option value={90}>90分超</option>
+                  <option value={120}>120分超</option>
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* ===== 共通フィルターバー ===== */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex bg-slate-200/80 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-300/60 dark:border-slate-700/60">
+            {(['全卓', '鳳凰卓', '特上卓'] as RoomFilter[]).map((rm) => (
+              <button
+                key={rm}
+                type="button"
+                onClick={() => setRoomFilter(rm)}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                  roomFilter === rm
+                    ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {rm}
+              </button>
+            ))}
+          </div>
+
+          <div className="inline-flex bg-slate-200/80 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-300/60 dark:border-slate-700/60">
+            {(['すべて', '東南', '東風'] as RuleFilter[]).map((rl) => (
+              <button
+                key={rl}
+                type="button"
+                onClick={() => setRuleFilter(rl)}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                  ruleFilter === rl
+                    ? 'bg-white dark:bg-slate-700 text-cyan-600 dark:text-cyan-300 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {rl}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="inline-flex bg-slate-200/80 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-300/60 dark:border-slate-700/60">
+          {([
+            { label: '全戦', val: 'all' },
+            { label: '直近300戦', val: 300 },
+            { label: '直近500戦', val: 500 },
+          ] as { label: string; val: LimitFilter }[]).map((opt) => (
+            <button
+              key={opt.label}
+              type="button"
+              onClick={() => setLimit(opt.val)}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                limit === opt.val
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
@@ -228,77 +231,118 @@ const StatsByDayOfWeek = React.memo(function StatsByDayOfWeek({ records }: Props
         </div>
       </div>
 
-      {/* ===== ハイライトカード ===== */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="rounded-xl p-3 bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60">
-          <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">最も得意な曜日（平順）</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-lg font-extrabold text-emerald-600 dark:text-emerald-400">
-              {summary.bestDay >= 0 ? `${DAY_LABELS[summary.bestDay]}曜日` : '-'}
-            </span>
-            {summary.bestDay >= 0 && (
-              <span className="text-xs font-bold text-slate-600 dark:text-slate-300 tabular-nums">
-                {summary.bestAvg.toFixed(2)}
-              </span>
-            )}
+      {/* ===== ビュー本体 ===== */}
+      {view === 'dayofweek' && (
+        filteredRecords.length === 0 ? (
+          <div className="py-12 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-sm text-slate-500 dark:text-slate-400">
+            条件に一致する対局データがありません。
           </div>
-        </div>
-        <div className="rounded-xl p-3 bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60">
-          <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">最も苦手な曜日（平順）</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-lg font-extrabold text-rose-600 dark:text-rose-400">
-              {summary.worstDay >= 0 ? `${DAY_LABELS[summary.worstDay]}曜日` : '-'}
-            </span>
-            {summary.worstDay >= 0 && (
-              <span className="text-xs font-bold text-slate-600 dark:text-slate-300 tabular-nums">
-                {summary.worstAvg.toFixed(2)}
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="rounded-xl p-3 bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60">
-          <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">最も対局が多い曜日</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-lg font-extrabold text-indigo-600 dark:text-indigo-400">
-              {summary.busiestDay >= 0 ? `${DAY_LABELS[summary.busiestDay]}曜日` : '-'}
-            </span>
-            {summary.busiestDay >= 0 && (
-              <span className="text-xs font-bold text-slate-600 dark:text-slate-300 tabular-nums">
-                {summary.busiestCount}戦
-              </span>
-            )}
-          </div>
-        </div>
-      </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
+              <div className="rounded-xl p-3 bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60">
+                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  最も得意な曜日{dowStats.highlights.minSampleUsed >= 5 ? '（5戦以上）' : ''}
+                </div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-lg font-extrabold text-emerald-600 dark:text-emerald-400">
+                    {dowStats.highlights.best?.label ?? '-'}
+                  </span>
+                  {dowStats.highlights.best?.avgRank !== null && dowStats.highlights.best?.avgRank !== undefined && (
+                    <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                      {dowStats.highlights.best.avgRank.toFixed(2)}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="rounded-xl p-3 bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60">
+                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  最も苦手な曜日{dowStats.highlights.minSampleUsed >= 5 ? '（5戦以上）' : ''}
+                </div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-lg font-extrabold text-rose-600 dark:text-rose-400">
+                    {dowStats.highlights.worst?.label ?? '-'}
+                  </span>
+                  {dowStats.highlights.worst?.avgRank !== null && dowStats.highlights.worst?.avgRank !== undefined && (
+                    <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                      {dowStats.highlights.worst.avgRank.toFixed(2)}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="rounded-xl p-3 bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60">
+                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">最も対局が多い曜日</div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-lg font-extrabold text-indigo-600 dark:text-indigo-400">
+                    {dowStats.highlights.busiest?.label ?? '-'}
+                  </span>
+                  {dowStats.highlights.busiest && (
+                    <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                      {dowStats.highlights.busiest.count}戦
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
 
-      {/* ===== 曜日別テーブル ===== */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-950/70 overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs text-center whitespace-nowrap">
-            <thead className="bg-slate-100 dark:bg-slate-800/95 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-700">
-              <tr>
-                <th className="px-3 py-2.5 text-left">曜日</th>
-                <th className="px-3 py-2.5 text-right">対局</th>
-                <th className="px-3 py-2.5 text-right text-slate-400 dark:text-slate-500">東/南</th>
-                <th className="px-3 py-2.5 text-right">平順</th>
-                <th className="px-3 py-2.5 text-center">順位</th>
-                <th className="px-3 py-2.5 text-right text-emerald-600 dark:text-emerald-400">トップ率</th>
-                <th className="px-3 py-2.5 text-right text-cyan-600 dark:text-cyan-400">連対率</th>
-                <th className="px-3 py-2.5 text-right text-rose-600 dark:text-rose-400">ラス率</th>
-                <th className="px-3 py-2.5 text-right text-indigo-600 dark:text-indigo-400">安定段位</th>
-                <th className="px-3 py-2.5 text-right">獲得Pt</th>
-                <th className="px-3 py-2.5 text-right text-purple-600 dark:text-purple-400">R変動</th>
-                <th className="px-3 py-2.5 text-right">平均Pt</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/60">
-              {DAY_ORDER.map((dow, i) => (
-                <StatsRow key={dow} label={`${DAY_LABELS[dow]}曜日`} d={data[dow]} highlight={i % 2 !== 0} />
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+            <div className="rounded-2xl p-4 bg-white/95 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700/70 space-y-2">
+              <h3 className="text-xs font-extrabold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                <CalendarRange size={14} className="text-indigo-500 dark:text-indigo-400" />
+                曜日別 対局数と平均順位（上ほど好調）
+              </h3>
+              <div className="h-56 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={dowChartData} margin={{ top: 10, right: 8, left: -16, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.25} />
+                    <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                    <YAxis
+                      yAxisId="count"
+                      orientation="right"
+                      tick={{ fontSize: 10, fill: '#94a3b8' }}
+                      allowDecimals={false}
+                    />
+                    <YAxis
+                      yAxisId="rank"
+                      reversed
+                      domain={[1.5, 3.5]}
+                      tick={{ fontSize: 10, fill: '#94a3b8' }}
+                      tickFormatter={(v: number) => v.toFixed(1)}
+                    />
+                    <ReferenceLine yAxisId="rank" y={2.5} stroke="#64748b" strokeDasharray="4 4" strokeOpacity={0.55} />
+                    <Tooltip content={<DayTooltip />} />
+                    <Bar yAxisId="count" dataKey="count" fill="#6366f1" fillOpacity={0.45} radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                    <Line
+                      yAxisId="rank"
+                      type="monotone"
+                      dataKey="avgRank"
+                      stroke="#10b981"
+                      strokeWidth={2.2}
+                      dot={{ r: 3.5, fill: '#10b981' }}
+                      connectNulls
+                      isAnimationActive={false}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <StatsBucketTable firstHeader="曜日" rows={dowStats.rows} />
+          </div>
+        )
+      )}
+
+      {view === 'hourly' && <HourlyAnalysisView records={filteredRecords} />}
+
+      {view === 'session' && (
+        <SessionAnalysisView
+          allRecords={records}
+          roomFilter={roomFilter}
+          ruleFilter={ruleFilter}
+          limit={limit}
+          dayRolloverHour={dayRolloverHour}
+          sessionGapMinutes={sessionGapMinutes}
+        />
+      )}
     </div>
   );
 });

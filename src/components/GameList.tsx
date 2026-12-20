@@ -105,7 +105,9 @@ const GameRow = React.memo(function GameRow({
       setDraftDate(toDatetimeLocalValue(r.date));
       setDraftTable(toTableCode(r.room, r.rule));
       setDraftRank(r.rank);
-      setDraftRating(r.rating?.toString() ?? '');
+      setDraftRating(
+        r.rating !== undefined && Number.isFinite(r.rating) ? String(Math.round(r.rating)) : ''
+      );
       setTimeout(() => ratingInputRef.current?.focus(), 0);
     }
   }, [isEditing, r.date, r.room, r.rule, r.rank, r.rating]);
@@ -131,8 +133,9 @@ const GameRow = React.memo(function GameRow({
     return `${yy}/${mm}/${dd} ${hh}:${mi}`;
   }, [r.date]);
 
-  const parsedRating = parseFloat(draftRating);
-  const isDraftValid = draftDate.trim() !== '' && !isNaN(parsedRating) && parsedRating >= 0 && parsedRating <= 3000;
+  const parsedRating = draftRating.trim() === '' ? NaN : Number(draftRating);
+  const isDraftValid =
+    draftDate.trim() !== '' && Number.isInteger(parsedRating) && parsedRating >= 0 && parsedRating <= 3000;
 
   const commitEdit = () => {
     if (!isDraftValid || r.id === undefined) return;
@@ -207,7 +210,8 @@ const GameRow = React.memo(function GameRow({
           <input
             ref={ratingInputRef}
             type="number"
-            step="0.1"
+            step="1"
+            inputMode="numeric"
             min={0}
             max={3000}
             value={draftRating}
@@ -244,7 +248,8 @@ const GameRow = React.memo(function GameRow({
   }
 
   const delta = r.delta ?? 0;
-  const ratingDelta = r.ratingDelta ?? 0;
+  const displayRating = Math.round(r.ratingAfter ?? r.rating);
+  const ratingDelta = Math.round(r.ratingDelta ?? 0);
 
   return (
     <tr
@@ -290,7 +295,7 @@ const GameRow = React.memo(function GameRow({
       </td>
       <td className="px-3 py-2.5 text-center text-xs tabular-nums">
         <span className="font-bold text-slate-800 dark:text-slate-100">
-          {r.ratingAfter !== undefined ? r.ratingAfter.toFixed(1) : r.rating.toFixed(1)}
+          {displayRating}
         </span>
         <span
           className={`ml-1.5 text-[10px] font-bold ${
@@ -301,7 +306,7 @@ const GameRow = React.memo(function GameRow({
               : 'text-slate-400'
           }`}
         >
-          ({ratingDelta > 0 ? `+${ratingDelta.toFixed(1)}` : ratingDelta.toFixed(1)})
+          ({ratingDelta > 0 ? `+${ratingDelta}` : ratingDelta})
         </span>
       </td>
       <td className="px-3 py-2.5 text-center">

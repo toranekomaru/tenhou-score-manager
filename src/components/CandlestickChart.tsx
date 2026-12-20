@@ -15,6 +15,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Info,
+  ArrowUpDown,
 } from 'lucide-react';
 import { GameRecord, Settings } from '../types';
 import {
@@ -98,8 +99,9 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
   const [showSMA, setShowSMA] = useState<boolean>(true);
   const [showVolume, setShowVolume] = useState<boolean>(true);
   const [showDanMarkers, setShowDanMarkers] = useState<boolean>(true);
-  const [showTable, setShowTable] = useState<boolean>(false);
-  const [tableMode, setTableMode] = useState<'ohlc' | 'stats'>('ohlc');
+  const [showHighLow, setShowHighLow] = useState<boolean>(true);
+  const [showTable, setShowTable] = useState<boolean>(true);
+  const [tableMode, setTableMode] = useState<'ohlc' | 'stats'>('stats');
   const [tablePage, setTablePage] = useState<number>(1);
   const TABLE_PAGE_SIZE = 50;
 
@@ -224,9 +226,10 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
       return { min: minVal - pad, max: maxVal + pad };
     }
     const span = maxVal - minVal;
-    const pad = Math.max(span * 0.1, effectiveMetric === 'rating' ? 3 : 15);
+    const padRatio = showHighLow ? 0.18 : 0.1;
+    const pad = Math.max(span * padRatio, effectiveMetric === 'rating' ? 5 : 22);
     return { min: minVal - pad, max: maxVal + pad };
-  }, [visibleCandles, showSMA, effectiveMetric]);
+  }, [visibleCandles, showSMA, showHighLow, effectiveMetric]);
 
   const maxVolume = useMemo(() => {
     let m = 1;
@@ -290,6 +293,85 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
     }
     return segments.join(' ');
   }, [visibleCandles, showSMA, idxToX, priceToY]);
+
+  // 株価チャート風: 表示期間内の最高値・最安値および主要スイング高値/安値
+  const highLowAnnotations = useMemo(() => {
+    if (!showHighLow || visibleCandles.length === 0) {
+      return {
+        maxIdx: -1,
+        minIdx: -1,
+        swingHighs: [] as number[],
+        swingLows: [] as number[],
+      };
+    }
+
+    let maxVal = -Infinity;
+    let maxIdx = 0;
+    let minVal = Infinity;
+    let minIdx = 0;
+    for (let i = 0; i < visibleCandles.length; i++) {
+      const c = visibleCandles[i];
+      // 同値の場合はより新しい足（右側）を優先
+      if (c.high >= maxVal) {
+        maxVal = c.high;
+        maxIdx = i;
+      }
+      if (c.low <= minVal) {
+        minVal = c.low;
+        minIdx = i;
+      }
+    }
+
+    const win = Math.max(2, Math.min(5, Math.floor(visibleCandles.length / 10)));
+    const rawHighs: Array<{ idx: number; val: number }> = [];
+    const rawLows: Array<{ idx: number; val: number }> = [];
+
+    if (visibleCandles.length >= win * 2 + 1) {
+      for (let i = win; i < visibleCandles.length - win; i++) {
+        const curH = visibleCandles[i].high;
+        const curL = visibleCandles[i].low;
+        let isHigh = true;
+        let isLow = true;
+        for (let k = i - win; k <= i + win; k++) {
+          if (k === i) continue;
+          if (visibleCandles[k].high > curH || (visibleCandles[k].high === curH && k > i)) isHigh = false;
+          if (visibleCandles[k].low < curL || (visibleCandles[k].low === curL && k > i)) isLow = false;
+          if (!isHigh && !isLow) break;
+        }
+        if (isHigh && i !== maxIdx) rawHighs.push({ idx: i, val: curH });
+        if (isLow && i !== minIdx) rawLows.push({ idx: i, val: curL });
+      }
+    }
+
+    // 重要度（高値が高い順 / 安値が低い順）で選び、X距離が近すぎるラベルは間引く
+    const pickNonOverlapping = (
+      candidates: Array<{ idx: number; val: number }>,
+      anchorIdx: number,
+      maxCount: number
+    ): number[] => {
+      const picked: number[] = [];
+      const minGapPx = 64;
+      const anchorX = idxToX(anchorIdx);
+      for (const item of candidates) {
+        if (picked.length >= maxCount) break;
+        const x = idxToX(item.idx);
+        if (Math.abs(x - anchorX) < 76) continue;
+        if (picked.some((pIdx) => Math.abs(idxToX(pIdx) - x) < minGapPx)) continue;
+        picked.push(item.idx);
+      }
+      return picked;
+    };
+
+    rawHighs.sort((a, b) => b.val - a.val);
+    rawLows.sort((a, b) => a.val - b.val);
+
+    return {
+      maxIdx,
+      minIdx,
+      swingHighs: pickNonOverlapping(rawHighs, maxIdx, 3),
+      swingLows: pickNonOverlapping(rawLows, minIdx, 3),
+    };
+  }, [showHighLow, visibleCandles, idxToX]);
 
   const xTickIndices = useMemo(() => {
     if (visibleCandles.length === 0) return [];
@@ -592,6 +674,17 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
             >
               <BarChart2 size={13} />
               <span>対局数バー</span>
+            </button>
+            <button
+              onClick={() => setShowHighLow((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-all ${
+                showHighLow
+                  ? 'border-cyan-400/60 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <ArrowUpDown size={13} />
+              <span>高値/安値</span>
             </button>
             {!isFiltered && (
               <button
@@ -1102,6 +1195,204 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
                     );
                   })}
 
+                {/* 株価風: 期間高値・安値ライン & 吹き出し & スイング節目ラベル */}
+                {showHighLow && highLowAnnotations.maxIdx >= 0 && highLowAnnotations.minIdx >= 0 && (() => {
+                  const maxC = visibleCandles[highLowAnnotations.maxIdx];
+                  const minC = visibleCandles[highLowAnnotations.minIdx];
+                  if (!maxC || !minC) return null;
+
+                  const maxX = idxToX(highLowAnnotations.maxIdx);
+                  const maxY = priceToY(maxC.high);
+                  const minX = idxToX(highLowAnnotations.minIdx);
+                  const minY = priceToY(minC.low);
+
+                  const maxLabelText = `高値 ${formatVal(maxC.high, effectiveMetric, isRelative)} (${maxC.label})`;
+                  const minLabelText = `安値 ${formatVal(minC.low, effectiveMetric, isRelative)} (${minC.label})`;
+                  const estWidth = (text: string) => Math.max(76, text.length * 7.2 + 16);
+                  const maxW = estWidth(maxLabelText);
+                  const minW = estWidth(minLabelText);
+                  const boxH = 19;
+
+                  const clampX = (centerX: number, w: number) =>
+                    Math.max(LEFT_PADDING + 2, Math.min(LEFT_PADDING + plotWidth - w - 2, centerX - w / 2));
+
+                  const maxExtraStem = showDanMarkers && !isFiltered && maxC.promotions > 0 ? 13 : 0;
+                  const minExtraStem = showDanMarkers && !isFiltered && minC.demotions > 0 ? 13 : 0;
+
+                  const maxBoxX = clampX(maxX, maxW);
+                  const maxBoxY = Math.max(priceTop + 2, maxY - 11 - maxExtraStem - boxH);
+                  const minBoxX = clampX(minX, minW);
+                  const minBoxY = Math.min(priceBottom - boxH - 2, minY + 11 + minExtraStem);
+
+                  return (
+                    <g style={{ pointerEvents: 'none' }}>
+                      {/* 最高値・最安値の水平破線（抵抗線 / 支持線） */}
+                      <line
+                        x1={LEFT_PADDING}
+                        y1={maxY}
+                        x2={LEFT_PADDING + plotWidth}
+                        y2={maxY}
+                        stroke={UP_COLOR}
+                        strokeWidth={1}
+                        strokeDasharray="3 4"
+                        strokeOpacity={0.45}
+                      />
+                      <line
+                        x1={LEFT_PADDING}
+                        y1={minY}
+                        x2={LEFT_PADDING + plotWidth}
+                        y2={minY}
+                        stroke={DOWN_COLOR}
+                        strokeWidth={1}
+                        strokeDasharray="3 4"
+                        strokeOpacity={0.45}
+                      />
+
+                      {/* スイング高値（副ラベル） */}
+                      {highLowAnnotations.swingHighs.map((sIdx) => {
+                        const sc = visibleCandles[sIdx];
+                        if (!sc) return null;
+                        const sx = idxToX(sIdx);
+                        const sy = priceToY(sc.high);
+                        const txt = formatVal(sc.high, effectiveMetric, isRelative);
+                        const sw = Math.max(38, txt.length * 6.8 + 10);
+                        const sbx = clampX(sx, sw);
+                        const extra = showDanMarkers && !isFiltered && sc.promotions > 0 ? 12 : 0;
+                        const sby = Math.max(priceTop + 2, sy - 22 - extra);
+                        return (
+                          <g key={`sh-${sc.key}`}>
+                            <line
+                              x1={sx}
+                              y1={sy - 1}
+                              x2={sx}
+                              y2={sby + 15}
+                              stroke={UP_COLOR}
+                              strokeWidth={1}
+                              strokeOpacity={0.7}
+                            />
+                            <rect
+                              x={sbx}
+                              y={sby}
+                              width={sw}
+                              height={15}
+                              rx={4}
+                              className="fill-white/95 dark:fill-slate-900/95"
+                              stroke={UP_COLOR}
+                              strokeWidth={1}
+                              strokeOpacity={0.75}
+                            />
+                            <text
+                              x={sbx + sw / 2}
+                              y={sby + 10.5}
+                              textAnchor="middle"
+                              fontSize={9.5}
+                              fontWeight="bold"
+                              fill={UP_COLOR}
+                              className="tabular-nums"
+                            >
+                              {txt}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* スイング安値（副ラベル） */}
+                      {highLowAnnotations.swingLows.map((sIdx) => {
+                        const sc = visibleCandles[sIdx];
+                        if (!sc) return null;
+                        const sx = idxToX(sIdx);
+                        const sy = priceToY(sc.low);
+                        const txt = formatVal(sc.low, effectiveMetric, isRelative);
+                        const sw = Math.max(38, txt.length * 6.8 + 10);
+                        const sbx = clampX(sx, sw);
+                        const extra = showDanMarkers && !isFiltered && sc.demotions > 0 ? 12 : 0;
+                        const sby = Math.min(priceBottom - 17, sy + 7 + extra);
+                        return (
+                          <g key={`sl-${sc.key}`}>
+                            <line
+                              x1={sx}
+                              y1={sy + 1}
+                              x2={sx}
+                              y2={sby}
+                              stroke={DOWN_COLOR}
+                              strokeWidth={1}
+                              strokeOpacity={0.7}
+                            />
+                            <rect
+                              x={sbx}
+                              y={sby}
+                              width={sw}
+                              height={15}
+                              rx={4}
+                              className="fill-white/95 dark:fill-slate-900/95"
+                              stroke={DOWN_COLOR}
+                              strokeWidth={1}
+                              strokeOpacity={0.75}
+                            />
+                            <text
+                              x={sbx + sw / 2}
+                              y={sby + 10.5}
+                              textAnchor="middle"
+                              fontSize={9.5}
+                              fontWeight="bold"
+                              fill={DOWN_COLOR}
+                              className="tabular-nums"
+                            >
+                              {txt}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* 最高値コールアウト */}
+                      <circle cx={maxX} cy={maxY} r={2.8} fill={UP_COLOR} stroke="#ffffff" strokeWidth={1} />
+                      <line
+                        x1={maxX}
+                        y1={maxY - 2.5}
+                        x2={maxX}
+                        y2={maxBoxY + boxH}
+                        stroke={UP_COLOR}
+                        strokeWidth={1.2}
+                      />
+                      <rect x={maxBoxX} y={maxBoxY} width={maxW} height={boxH} rx={5} fill={UP_COLOR} />
+                      <text
+                        x={maxBoxX + maxW / 2}
+                        y={maxBoxY + 12.8}
+                        textAnchor="middle"
+                        fontSize={10}
+                        fontWeight="bold"
+                        fill="#ffffff"
+                        className="tabular-nums"
+                      >
+                        {maxLabelText}
+                      </text>
+
+                      {/* 最安値コールアウト */}
+                      <circle cx={minX} cy={minY} r={2.8} fill={DOWN_COLOR} stroke="#ffffff" strokeWidth={1} />
+                      <line
+                        x1={minX}
+                        y1={minY + 2.5}
+                        x2={minX}
+                        y2={minBoxY}
+                        stroke={DOWN_COLOR}
+                        strokeWidth={1.2}
+                      />
+                      <rect x={minBoxX} y={minBoxY} width={minW} height={boxH} rx={5} fill={DOWN_COLOR} />
+                      <text
+                        x={minBoxX + minW / 2}
+                        y={minBoxY + 12.8}
+                        textAnchor="middle"
+                        fontSize={10}
+                        fontWeight="bold"
+                        fill="#ffffff"
+                        className="tabular-nums"
+                      >
+                        {minLabelText}
+                      </text>
+                    </g>
+                  );
+                })()}
+
                 {/* 最新終値の右軸バッジ */}
                 {latestCandle && (
                   <g>
@@ -1222,6 +1513,12 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
                       SMA{SMA_LONG_PERIOD}
                     </span>
                   </>
+                )}
+                {showHighLow && (
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-3 border-t border-dashed inline-block" style={{ borderColor: UP_COLOR }} />
+                    高値 / 安値（節目含む）
+                  </span>
                 )}
                 {showDanMarkers && !isFiltered && (
                   <span className="inline-flex items-center gap-1">
@@ -1348,6 +1645,7 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
                           const rentaiRate = c.count > 0 ? ((c.ranks[0] + c.ranks[1]) / c.count) * 100 : 0;
                           const lastRate = c.count > 0 ? (c.ranks[3] / c.count) * 100 : 0;
                           const avgPt = c.count > 0 ? c.totalDelta / c.count : 0;
+                          const totalRatingDelta = Math.round(c.totalRatingDelta);
                           return (
                             <tr key={`stat-${c.key}`} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors">
                               <td className="px-3 py-2.5 font-semibold text-slate-700 dark:text-slate-200">{c.fullLabel}</td>
@@ -1362,8 +1660,8 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
                               <td className={`px-3 py-2.5 text-right font-bold ${c.totalDelta >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                                 {c.totalDelta > 0 ? `+${c.totalDelta}` : c.totalDelta}
                               </td>
-                              <td className={`px-3 py-2.5 text-right font-bold ${c.totalRatingDelta >= 0 ? 'text-purple-600 dark:text-purple-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                                {c.totalRatingDelta > 0 ? `+${c.totalRatingDelta.toFixed(1)}` : c.totalRatingDelta.toFixed(1)}
+                              <td className={`px-3 py-2.5 text-right font-bold ${totalRatingDelta >= 0 ? 'text-purple-600 dark:text-purple-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                                {totalRatingDelta > 0 ? `+${totalRatingDelta}` : totalRatingDelta}
                               </td>
                               <td className={`px-3 py-2.5 text-right font-bold ${avgPt >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                                 {avgPt > 0 ? `+${avgPt.toFixed(1)}` : avgPt.toFixed(1)}
