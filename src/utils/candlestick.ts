@@ -38,6 +38,31 @@ export interface CandleData {
   smaLong: number | null;
 }
 
+/**
+ * 2本指ピンチ距離の比から表示ローソク足本数を算出する
+ * - 指を広げる (currentDist > initialDist) -> 拡大（表示本数を減らす）
+ * - 指をすぼめる (currentDist < initialDist) -> 縮小（表示本数を増やす）
+ */
+export function computePinchVisibleCount(
+  initialVisibleCount: number,
+  initialDist: number,
+  currentDist: number,
+  minCandles: number,
+  totalCandles: number
+): number {
+  if (
+    !Number.isFinite(initialDist) ||
+    !Number.isFinite(currentDist) ||
+    initialDist <= 0 ||
+    currentDist <= 0
+  ) {
+    return Math.max(minCandles, Math.min(totalCandles, initialVisibleCount));
+  }
+  const safeMax = Math.max(minCandles, totalCandles);
+  const next = Math.round(initialVisibleCount * (initialDist / currentDist));
+  return Math.max(minCandles, Math.min(safeMax, next));
+}
+
 export interface CandlestickResult {
   candles: CandleData[];
   effectiveMetric: CandlestickMetric;

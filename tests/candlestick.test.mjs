@@ -31,3 +31,15 @@ test('buildCandlesticks: 段位Ptモードで昇段リセットを含む足は�
   assert.equal(c.change, 75);
   assert.equal(c.isUp, true);
 });
+
+test('computePinchVisibleCount: ピンチ拡大・縮小と上下限クランプ', () => {
+  // 指を2倍に広げる -> 表示本数が半分（拡大）
+  assert.equal(candle.computePinchVisibleCount(60, 100, 200, 6, 120), 30);
+  // 指を半分にすぼめる -> 表示本数が2倍（縮小）
+  assert.equal(candle.computePinchVisibleCount(40, 100, 50, 6, 120), 80);
+  // 最小・最大クランプ
+  assert.equal(candle.computePinchVisibleCount(10, 100, 500, 6, 120), 6);
+  assert.equal(candle.computePinchVisibleCount(80, 100, 20, 6, 120), 120);
+  // 不正距離は初期値を安全に返す
+  assert.equal(candle.computePinchVisibleCount(60, 0, 100, 6, 120), 60);
+});

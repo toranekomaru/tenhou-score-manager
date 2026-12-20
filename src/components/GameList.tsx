@@ -23,6 +23,8 @@ import {
   Calendar,
   Download,
   AlertTriangle,
+  LayoutGrid,
+  Table2,
 } from 'lucide-react';
 
 interface Props {
@@ -32,6 +34,9 @@ interface Props {
 type TableFilter = 'all' | '鳳東' | '鳳南' | '特南' | '特東';
 type TableCode = '鳳東' | '鳳南' | '特南' | '特東';
 type RankFilter = 'all' | 1 | 2 | 3 | 4;
+type ViewMode = 'card' | 'table';
+
+const VIEW_MODE_STORAGE_KEY = 'tenhou_gamelist_view_mode';
 
 interface EditPayload {
   date: string;
@@ -347,6 +352,260 @@ const GameRow = React.memo(function GameRow({
   );
 });
 
+const GameCard = React.memo(function GameCard({
+  record: r,
+  isEditing,
+  onStartEdit,
+  onCancelEdit,
+  onSaveEdit,
+  onDelete,
+}: Omit<GameRowProps, 'isOdd'>) {
+  const [draftDate, setDraftDate] = useState('');
+  const [draftTable, setDraftTable] = useState<TableCode>('鳳南');
+  const [draftRank, setDraftRank] = useState<Rank>(1);
+  const [draftRating, setDraftRating] = useState('');
+
+  useEffect(() => {
+    if (isEditing) {
+      setDraftDate(toDatetimeLocalValue(r.date));
+      setDraftTable(toTableCode(r.room, r.rule));
+      setDraftRank(r.rank);
+      setDraftRating(
+        r.rating !== undefined && Number.isFinite(r.rating) ? String(Math.round(r.rating)) : ''
+      );
+    }
+  }, [isEditing, r.date, r.room, r.rule, r.rank, r.rating]);
+
+  const formattedDate = useMemo(() => {
+    const normalized = r.date.includes(' ') ? r.date.replace(' ', 'T') : r.date;
+    const d = new Date(normalized);
+    if (isNaN(d.getTime())) return r.date;
+    const yy = String(d.getFullYear()).slice(-2);
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    return `${yy}/${mm}/${dd} ${hh}:${mi}`;
+  }, [r.date]);
+
+  const tableLabel = toTableCode(r.room, r.rule);
+  const tableBadgeClass =
+    r.room === '鳳凰卓'
+      ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/30'
+      : 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30';
+
+  const parsedRating = draftRating.trim() === '' ? NaN : Number(draftRating);
+  const isDraftValid =
+    draftDate.trim() !== '' &&
+    Number.isInteger(parsedRating) &&
+    parsedRating >= 0 &&
+    parsedRating <= 3000;
+
+  const commitEdit = () => {
+    if (!isDraftValid || r.id === undefined) return;
+    const { room, rule } = fromTableCode(draftTable);
+    onSaveEdit(r.id, {
+      date: draftDate,
+      room,
+      rule,
+      rank: draftRank,
+      rating: parsedRating,
+    });
+  };
+
+  if (isEditing) {
+    return (
+      <div className="rounded-xl p-3.5 bg-indigo-50/80 dark:bg-indigo-500/10 border border-indigo-400/60 space-y-3">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="font-extrabold text-indigo-700 dark:text-indigo-300 tabular-nums">
+            #{r.gameIndex} を編集
+          </span>
+          <button
+            type="button"
+            onClick={onCancelEdit}
+            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+            aria-label="キャンセル"
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="space-y-2.5">
+          <div>
+            <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 mb-1">日時</label>
+            <input
+              type="datetime-local"
+              value={draftDate}
+              onChange={(e) => setDraftDate(e.target.value)}
+              className="glass-input w-full h-10 px-3 text-xs font-semibold tabular-nums rounded-xl"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 mb-1">卓</label>
+            <div className="grid grid-cols-4 gap-1.5">
+              {(['鳳東', '鳳南', '特東', '特南'] as TableCode[]).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => setDraftTable(code)}
+                  className={`h-9 rounded-lg text-xs font-extrabold border transition-all ${
+                    draftTable === code
+                      ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
+                      : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 mb-1">順位</label>
+            <div className="grid grid-cols-4 gap-1.5">
+              {([1, 2, 3, 4] as Rank[]).map((rk) => (
+                <button
+                  key={rk}
+                  type="button"
+                  onClick={() => setDraftRank(rk)}
+                  className={`h-10 rounded-xl text-sm font-extrabold border transition-all ${
+                    draftRank === rk
+                      ? RANK_ACTIVE_CLASS[rk]
+                      : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {rk}位
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 mb-1">対局後レート (R)</label>
+            <input
+              type="number"
+              step="1"
+              inputMode="numeric"
+              min={0}
+              max={3000}
+              value={draftRating}
+              onChange={(e) => setDraftRating(e.target.value)}
+              className="glass-input w-full h-10 px-3 text-sm font-extrabold tabular-nums rounded-xl"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onCancelEdit}
+            className="h-10 rounded-xl text-xs font-bold bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200"
+          >
+            キャンセル
+          </button>
+          <button
+            type="button"
+            onClick={commitEdit}
+            disabled={!isDraftValid}
+            className="h-10 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-40 inline-flex items-center justify-center gap-1"
+          >
+            <Check size={14} /> 保存する
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const delta = r.delta ?? 0;
+  const displayRating = Math.round(r.ratingAfter ?? r.rating);
+  const ratingDelta = Math.round(r.ratingDelta ?? 0);
+
+  return (
+    <div className="rounded-xl p-3 bg-white/95 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-700/70 shadow-xs space-y-2.5 tabular-nums">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500">#{r.gameIndex}</span>
+          <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 truncate">{formattedDate}</span>
+          <span className={`inline-block px-2 py-0.5 rounded-md text-[10.5px] font-bold border shrink-0 ${tableBadgeClass}`}>
+            {tableLabel}
+          </span>
+        </div>
+        <div className="inline-flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => r.id !== undefined && onStartEdit(r.id)}
+            className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-500/10 active:scale-95 transition-all"
+            title="編集"
+            aria-label="編集"
+          >
+            <Pencil size={15} />
+          </button>
+          <button
+            type="button"
+            onClick={() => onDelete(r.id)}
+            className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-500 dark:hover:text-rose-400 hover:bg-rose-500/10 active:scale-95 transition-all"
+            title="削除"
+            aria-label="削除"
+          >
+            <Trash2 size={15} />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <div
+          className={`w-10 h-10 rounded-xl flex items-center justify-center text-base font-black border shrink-0 ${
+            RANK_BADGE[r.rank] ?? ''
+          }`}
+        >
+          {r.rank}
+        </div>
+        <div className="grid grid-cols-3 gap-2 flex-1 min-w-0">
+          <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 px-2 py-1.5 text-center">
+            <div className="text-[9.5px] font-semibold text-slate-400">±Pt</div>
+            <div
+              className={`text-xs font-extrabold ${
+                delta > 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : delta < 0
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {delta > 0 ? `+${delta}` : delta}
+            </div>
+          </div>
+          <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 px-2 py-1.5 text-center">
+            <div className="text-[9.5px] font-semibold text-slate-400">段位 / Pt</div>
+            <div className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
+              <span className="text-indigo-600 dark:text-indigo-300">{r.danAfter}</span>{' '}
+              {r.pointAfter}
+            </div>
+          </div>
+          <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 px-2 py-1.5 text-center">
+            <div className="text-[9.5px] font-semibold text-slate-400">レート</div>
+            <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+              {displayRating}
+              <span
+                className={`ml-0.5 text-[10px] font-bold ${
+                  ratingDelta > 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : ratingDelta < 0
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-slate-400'
+                }`}
+              >
+                ({ratingDelta > 0 ? `+${ratingDelta}` : ratingDelta})
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
 const PERIOD_PRESETS: { id: PeriodPreset; label: string }[] = [
   { id: 'thisMonth', label: '今月' },
   { id: 'lastMonth', label: '先月' },
@@ -360,9 +619,30 @@ const GameList = React.memo(function GameList({ records }: Props) {
   const [danFilter, setDanFilter] = useState<DanFilter>('全段位');
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    try {
+      const saved = localStorage.getItem(VIEW_MODE_STORAGE_KEY);
+      if (saved === 'card' || saved === 'table') return saved;
+    } catch {
+      // ignore
+    }
+    return typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+      ? 'card'
+      : 'table';
+  });
   const [editingId, setEditingId] = useState<number | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
+
+  const changeViewMode = (mode: ViewMode) => {
+    setViewMode(mode);
+    setEditingId(null);
+    try {
+      localStorage.setItem(VIEW_MODE_STORAGE_KEY, mode);
+    } catch {
+      // ignore
+    }
+  };
 
   const handleStartEdit = useCallback((id: number) => setEditingId(id), []);
   const handleCancelEdit = useCallback(() => setEditingId(null), []);
@@ -547,6 +827,36 @@ const GameList = React.memo(function GameList({ records }: Props) {
               <span>クリア</span>
             </button>
           )}
+          <div className="inline-flex bg-slate-200/80 dark:bg-slate-800/80 p-0.5 rounded-lg border border-slate-300/60 dark:border-slate-700/60">
+            <button
+              type="button"
+              onClick={() => changeViewMode('card')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-bold transition-all ${
+                viewMode === 'card'
+                  ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+              title="カード表示（スマホ向け）"
+              aria-label="カード表示"
+            >
+              <LayoutGrid size={13} />
+              <span className="hidden sm:inline">カード</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => changeViewMode('table')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-bold transition-all ${
+                viewMode === 'table'
+                  ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+              title="表表示"
+              aria-label="表表示"
+            >
+              <Table2 size={13} />
+              <span className="hidden sm:inline">表</span>
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => downloadGamesCsv(filteredChronological, { filtered: hasFilter })}
@@ -646,36 +956,52 @@ const GameList = React.memo(function GameList({ records }: Props) {
         </div>
       ) : (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-950/70 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left whitespace-nowrap">
-              <thead className="bg-slate-100 dark:bg-slate-800/95 text-slate-600 dark:text-slate-300 text-xs font-bold border-b border-slate-200 dark:border-slate-700">
-                <tr>
-                  <th className="px-3 py-2.5 text-center w-12">No.</th>
-                  <th className="px-3 py-2.5 text-left">日時</th>
-                  <th className="px-3 py-2.5 text-center w-20">卓</th>
-                  <th className="px-3 py-2.5 text-center w-28">順位</th>
-                  <th className="px-3 py-2.5 text-right w-20">±Pt</th>
-                  <th className="px-3 py-2.5 text-center">段位 / Pt</th>
-                  <th className="px-3 py-2.5 text-center">レート (R)</th>
-                  <th className="px-3 py-2.5 text-center w-20">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/60">
-                {paginatedRecords.map((r, i) => (
-                  <GameRow
-                    key={r.id ?? r.gameIndex ?? i}
-                    record={r}
-                    isOdd={i % 2 !== 0}
-                    isEditing={editingId === r.id}
-                    onStartEdit={handleStartEdit}
-                    onCancelEdit={handleCancelEdit}
-                    onSaveEdit={handleSaveEdit}
-                    onDelete={handleDelete}
-                  />
-                ))}
-              </tbody>
-            </table>
-          </div>
+          {viewMode === 'card' ? (
+            <div className="p-2.5 sm:p-3 grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {paginatedRecords.map((r, i) => (
+                <GameCard
+                  key={r.id ?? r.gameIndex ?? i}
+                  record={r}
+                  isEditing={editingId === r.id}
+                  onStartEdit={handleStartEdit}
+                  onCancelEdit={handleCancelEdit}
+                  onSaveEdit={handleSaveEdit}
+                  onDelete={handleDelete}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left whitespace-nowrap">
+                <thead className="bg-slate-100 dark:bg-slate-800/95 text-slate-600 dark:text-slate-300 text-xs font-bold border-b border-slate-200 dark:border-slate-700">
+                  <tr>
+                    <th className="px-3 py-2.5 text-center w-12">No.</th>
+                    <th className="px-3 py-2.5 text-left">日時</th>
+                    <th className="px-3 py-2.5 text-center w-20">卓</th>
+                    <th className="px-3 py-2.5 text-center w-28">順位</th>
+                    <th className="px-3 py-2.5 text-right w-20">±Pt</th>
+                    <th className="px-3 py-2.5 text-center">段位 / Pt</th>
+                    <th className="px-3 py-2.5 text-center">レート (R)</th>
+                    <th className="px-3 py-2.5 text-center w-20">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/60">
+                  {paginatedRecords.map((r, i) => (
+                    <GameRow
+                      key={r.id ?? r.gameIndex ?? i}
+                      record={r}
+                      isOdd={i % 2 !== 0}
+                      isEditing={editingId === r.id}
+                      onStartEdit={handleStartEdit}
+                      onCancelEdit={handleCancelEdit}
+                      onSaveEdit={handleSaveEdit}
+                      onDelete={handleDelete}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
 
           {/* ページネーション */}
           <div className="px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">

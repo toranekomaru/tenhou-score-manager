@@ -16,10 +16,13 @@ import {
   ChevronsRight,
   Info,
   ArrowUpDown,
+  Minimize2,
+  X,
 } from 'lucide-react';
 import { GameRecord, Settings } from '../types';
 import {
   buildCandlesticks,
+  computePinchVisibleCount,
   CandlestickMetric,
   CandlestickTimeframe,
   RuleFilter,
@@ -100,6 +103,9 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
   const [showVolume, setShowVolume] = useState<boolean>(true);
   const [showDanMarkers, setShowDanMarkers] = useState<boolean>(true);
   const [showHighLow, setShowHighLow] = useState<boolean>(true);
+  const [compactSummary, setCompactSummary] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false
+  );
   const [showTable, setShowTable] = useState<boolean>(true);
   const [tableMode, setTableMode] = useState<'ohlc' | 'stats'>('stats');
   const [tablePage, setTablePage] = useState<number>(1);
@@ -116,10 +122,29 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
 
   const dragStateRef = useRef<{
     active: boolean;
+    pointerId: number | null;
+    pointerType: string;
     startX: number;
+    startY: number;
     startOffset: number;
     slotWidth: number;
-  }>({ active: false, startX: 0, startOffset: 0, slotWidth: 10 });
+    lockedHorizontal: boolean;
+  }>({
+    active: false,
+    pointerId: null,
+    pointerType: 'mouse',
+    startX: 0,
+    startY: 0,
+    startOffset: 0,
+    slotWidth: 10,
+    lockedHorizontal: false,
+  });
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStateRef = useRef<{
+    active: boolean;
+    initialDist: number;
+    initialVisibleCount: number;
+  }>({ active: false, initialDist: 0, initialVisibleCount: DEFAULT_VISIBLE_CANDLES });
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
   const result = useMemo(
@@ -417,51 +442,149 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
         return Math.max(MIN_VISIBLE_CANDLES, Math.min(totalCandles, next));
       });
     };
+    const onTouchMove = (e: TouchEvent) => {
+      // 2本指ピンチ中または横パン確定中はブラウザ既定のズーム・スクロールを抑止
+      if (e.touches.length >= 2 || dragStateRef.current.lockedHorizontal) {
+        e.preventDefault();
+      }
+    };
     el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchmove', onTouchMove);
+    };
   }, [totalCandles]);
 
-  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
-    dragStateRef.current = {
-      active: true,
-      startX: e.clientX,
-      startOffset: clampedOffset,
-      slotWidth: Math.max(1, slotWidth),
-    };
-    setIsDragging(true);
-    e.currentTarget.setPointerCapture(e.pointerId);
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
-    if (dragStateRef.current.active) {
-      const dx = e.clientX - dragStateRef.current.startX;
-      const shiftCandles = Math.round(dx / dragStateRef.current.slotWidth);
-      const nextOffset = Math.max(
-        0,
-        Math.min(maxOffset, dragStateRef.current.startOffset + shiftCandles)
-      );
-      setViewEndOffset(nextOffset);
-    }
-
+  const updateCrosshairAt = (svgEl: SVGSVGElement, clientX: number, clientY: number) => {
+    const rect = svgEl.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
     if (x >= LEFT_PADDING && x <= LEFT_PADDING + plotWidth && visibleCandles.length > 0) {
       const rawIdx = Math.floor((x - LEFT_PADDING) / slotWidth);
       const clampedIdx = Math.max(0, Math.min(visibleCandles.length - 1, rawIdx));
       setHoverIdxInView(clampedIdx);
       setHoverY(y >= priceTop && y <= priceBottom ? y : null);
-    } else {
+    } else if (dragStateRef.current.pointerType === 'mouse') {
       setHoverIdxInView(null);
       setHoverY(null);
     }
   };
 
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    // 2本指になった瞬間にピンチズームモードへ移行
+    if (activePointersRef.current.size === 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      dragStateRef.current.active = false;
+      dragStateRef.current.lockedHorizontal = false;
+      setIsDragging(false);
+      pinchStateRef.current = {
+        active: true,
+        initialDist: Math.max(10, dist),
+        initialVisibleCount: Math.max(MIN_VISIBLE_CANDLES, Math.min(visibleCount, totalCandles)),
+      };
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    // 1本指・マウス操作
+    if (activePointersRef.current.size === 1) {
+      const isMouse = e.pointerType === 'mouse';
+      dragStateRef.current = {
+        active: true,
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        startX: e.clientX,
+        startY: e.clientY,
+        startOffset: clampedOffset,
+        slotWidth: Math.max(1, slotWidth),
+        lockedHorizontal: isMouse,
+      };
+      if (isMouse) {
+        setIsDragging(true);
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+      } else {
+        // タッチ時はタップ位置の足を即時選択
+        updateCrosshairAt(e.currentTarget, e.clientX, e.clientY);
+      }
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // 2本指ピンチズーム処理
+    if (pinchStateRef.current.active && activePointersRef.current.size >= 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const nextCount = computePinchVisibleCount(
+        pinchStateRef.current.initialVisibleCount,
+        pinchStateRef.current.initialDist,
+        dist,
+        MIN_VISIBLE_CANDLES,
+        totalCandles
+      );
+      setVisibleCount(nextCount);
+      return;
+    }
+
+    if (dragStateRef.current.active && dragStateRef.current.pointerId === e.pointerId) {
+      const dx = e.clientX - dragStateRef.current.startX;
+      const dy = e.clientY - dragStateRef.current.startY;
+
+      if (!dragStateRef.current.lockedHorizontal) {
+        // タッチ縦スクロールを優先し、明確な横スワイプ時のみパンを開始
+        if (Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy) * 1.1) {
+          dragStateRef.current.lockedHorizontal = true;
+          setIsDragging(true);
+        } else if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+          dragStateRef.current.active = false;
+          setIsDragging(false);
+          return;
+        }
+      }
+
+      if (dragStateRef.current.lockedHorizontal) {
+        const shiftCandles = Math.round(dx / dragStateRef.current.slotWidth);
+        const nextOffset = Math.max(
+          0,
+          Math.min(maxOffset, dragStateRef.current.startOffset + shiftCandles)
+        );
+        setViewEndOffset(nextOffset);
+      }
+    }
+
+    if (e.pointerType === 'mouse' || dragStateRef.current.lockedHorizontal) {
+      updateCrosshairAt(e.currentTarget, e.clientX, e.clientY);
+    }
+  };
+
   const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
-    dragStateRef.current.active = false;
-    setIsDragging(false);
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current.active = false;
+    }
+    if (dragStateRef.current.pointerId === e.pointerId || activePointersRef.current.size === 0) {
+      dragStateRef.current.active = false;
+      dragStateRef.current.pointerId = null;
+      dragStateRef.current.lockedHorizontal = false;
+      setIsDragging(false);
+    }
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
@@ -469,8 +592,8 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
     }
   };
 
-  const handlePointerLeave = () => {
-    if (!dragStateRef.current.active) {
+  const handlePointerLeave = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.pointerType === 'mouse' && !dragStateRef.current.active) {
       setHoverIdxInView(null);
       setHoverY(null);
     }
@@ -699,6 +822,19 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
                 <span>昇段/降段</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setCompactSummary((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all ${
+                compactSummary
+                  ? 'border-indigo-400/70 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+              }`}
+              title="サマリー表示の簡易／詳細を切り替え（スマホ向け）"
+            >
+              <Minimize2 size={13} />
+              <span>{compactSummary ? '簡易' : '詳細'}</span>
+            </button>
           </div>
 
           <div className="flex items-center gap-1">
@@ -786,8 +922,40 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
         </div>
       ) : (
         <>
-          {/* ===== サマリーカード ===== */}
-          {viewStats && (
+          {/* ===== サマリーカード（簡易／詳細切替対応） ===== */}
+          {viewStats && compactSummary && (
+            <div className="rounded-xl px-3 py-2 bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs tabular-nums">
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">終値</span>
+                <span className="font-extrabold text-slate-800 dark:text-slate-100">
+                  {formatVal(viewStats.latest.close, effectiveMetric, isRelative)}
+                </span>
+                <span
+                  className={`text-[11px] font-bold ${
+                    viewStats.latest.isUp
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : viewStats.latest.isFlat
+                      ? 'text-slate-500 dark:text-slate-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  ({formatDelta(viewStats.latest.change, effectiveMetric)})
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px]">
+                <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                  H {formatVal(viewStats.high, effectiveMetric, isRelative)}
+                </span>
+                <span className="text-rose-600 dark:text-rose-400 font-bold">
+                  L {formatVal(viewStats.low, effectiveMetric, isRelative)}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {viewStats.candleCount}本/{viewStats.games}戦 ・ 平順 <strong className="text-slate-700 dark:text-slate-200">{viewStats.avgRank.toFixed(2)}</strong>
+              </div>
+            </div>
+          )}
+          {viewStats && !compactSummary && (
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="rounded-xl p-3 bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60">
                 <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
@@ -940,11 +1108,23 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
                       ▼降段{activeCandle.demotions > 1 ? `×${activeCandle.demotions}` : ''}
                     </span>
                   )}
+                  {hoverIdxInView !== null && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHoverIdxInView(null);
+                        setHoverY(null);
+                      }}
+                      className="sm:hidden inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold"
+                    >
+                      <X size={10} /> 最新へ
+                    </button>
+                  )}
                 </div>
               </div>
             )}
-            {/* SVG描画エリア */}
-            <div ref={chartContainerRef} className="w-full select-none touch-none">
+            {/* SVG描画エリア（1本指縦スクロールを許容しつつ横パン・2本指ピンチに対応） */}
+            <div ref={chartContainerRef} className="w-full select-none touch-pan-y">
               <svg
                 width={chartWidth}
                 height={totalHeight}
@@ -1539,6 +1719,7 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
                 )}
               </div>
               <span className="hidden sm:inline">ホイールで拡大縮小 ・ ドラッグで左右スクロール</span>
+              <span className="sm:hidden text-[10.5px]">スワイプ移動 ・ ピンチ拡大縮小 ・ タップで詳細</span>
             </div>
           </div>
 

@@ -17,6 +17,7 @@
 @layer base {
   html { color-scheme: light; }
   html.dark { color-scheme: dark; }
+  button, a { -webkit-tap-highlight-color: transparent; }
 
   body {
     @apply bg-slate-100 text-slate-800 transition-colors duration-300;
@@ -117,4 +118,12 @@
   :not(.dark) .border-slate-700\/50 {
     border-color: rgb(203 213 225 / 0.8);
   }
+}
+
+.scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
 }
