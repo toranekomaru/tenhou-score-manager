@@ -1,8 +1,28 @@
 import React, { useState, useMemo } from 'react';
-import { GameRecord, Room, Rule } from '../types';
-import { accumulateStableDan, computeStableDan } from '../utils/calculator';
+import { Dan, GameRecord, Room, Rule } from '../types';
+import { accumulateStableDan, computeStableDan, danOrder } from '../utils/calculator';
+import {
+  DanFilter,
+  PeriodPreset,
+  downloadGamesCsv,
+  filterRecordsByPeriodAndDan,
+  getAvailableDans,
+  getPeriodPresetRange,
+  isDateRangeInverted,
+} from '../utils/recordFilterAndCsv';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
-import { TrendingUp, TrendingDown, Award, Target, Flame, Layers } from 'lucide-react';
+import {
+  TrendingUp,
+  TrendingDown,
+  Award,
+  Target,
+  Flame,
+  Layers,
+  Calendar,
+  Download,
+  RotateCcw,
+  AlertTriangle,
+} from 'lucide-react';
 
 interface Props {
   records: GameRecord[];
@@ -132,10 +152,20 @@ const COMPARE_GROUPS: { room: Room; rule: Rule; label: string; accent: string }[
   { room: '特上卓', rule: '東風', label: '特上 東風', accent: 'text-amber-600 dark:text-amber-400' },
 ];
 
+const PERIOD_PRESETS: { id: PeriodPreset; label: string }[] = [
+  { id: 'thisMonth', label: '今月' },
+  { id: 'lastMonth', label: '先月' },
+  { id: 'last30Days', label: '直近30日' },
+  { id: 'thisYear', label: '今年' },
+];
+
 const StatsByCondition = React.memo(function StatsByCondition({ records }: Props) {
   const [activeTab, setActiveTab] = useState<TabKey>('全体');
   const [statsLimit, setStatsLimit] = useState<number | 'all'>('all');
   const [roomFilter, setRoomFilter] = useState<RoomFilter>('全卓');
+  const [danFilter, setDanFilter] = useState<DanFilter>('全段位');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
 
   const roomFiltered = useMemo(
     () => (roomFilter === '全卓' ? records : records.filter((r) => r.room === (roomFilter as Room))),
@@ -164,15 +194,69 @@ const StatsByCondition = React.memo(function StatsByCondition({ records }: Props
     return roomFiltered.filter((r) => r.rule === effectiveTab);
   }, [roomFiltered, effectiveTab]);
 
-  const filtered = useMemo(
-    () => (statsLimit === 'all' ? filteredByRule : filteredByRule.slice(-statsLimit)),
-    [filteredByRule, statsLimit]
+  const availableDans = useMemo(() => getAvailableDans(filteredByRule), [filteredByRule]);
+  const effectiveDanFilter: DanFilter =
+    danFilter === '全段位' || availableDans.includes(danFilter as Dan) ? danFilter : '全段位';
+
+  const rangeInverted = isDateRangeInverted(dateFrom, dateTo);
+
+  const filteredByPeriodAndDan = useMemo(
+    () =>
+      filterRecordsByPeriodAndDan(filteredByRule, {
+        dateFrom,
+        dateTo,
+        danFilter: effectiveDanFilter,
+      }),
+    [filteredByRule, dateFrom, dateTo, effectiveDanFilter]
   );
 
+  const filtered = useMemo(
+    () =>
+      statsLimit === 'all'
+        ? filteredByPeriodAndDan
+        : filteredByPeriodAndDan.slice(-statsLimit),
+    [filteredByPeriodAndDan, statsLimit]
+  );
+
+  const hasSubFilter = Boolean(
+    dateFrom || dateTo || effectiveDanFilter !== '全段位' || statsLimit !== 'all'
+  );
+  const hasAnyFilter = hasSubFilter || roomFilter !== '全卓' || effectiveTab !== '全体';
+
   const baseline = useMemo(() => {
-    if (statsLimit === 'all' || filteredByRule.length === 0) return null;
+    if (!hasSubFilter || filteredByRule.length === 0 || filtered.length === filteredByRule.length) {
+      return null;
+    }
     return computeStats(filteredByRule);
-  }, [filteredByRule, statsLimit]);
+  }, [filteredByRule, filtered.length, hasSubFilter]);
+
+  const danComparisons = useMemo(() => {
+    const periodOnly = filterRecordsByPeriodAndDan(filteredByRule, {
+      dateFrom,
+      dateTo,
+      danFilter: '全段位',
+    });
+    return danOrder
+      .map((dan) => {
+        const subset = periodOnly.filter((r) => r.startDan === dan);
+        if (subset.length === 0) return null;
+        return { dan, stats: computeStats(subset) };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+  }, [filteredByRule, dateFrom, dateTo]);
+
+  const applyPreset = (preset: PeriodPreset) => {
+    const range = getPeriodPresetRange(preset);
+    setDateFrom(range.from);
+    setDateTo(range.to);
+  };
+
+  const resetPeriodAndDan = () => {
+    setDateFrom('');
+    setDateTo('');
+    setDanFilter('全段位');
+    setStatsLimit('all');
+  };
 
   const s = useMemo(() => {
     if (filtered.length === 0) return null;
@@ -273,9 +357,97 @@ const StatsByCondition = React.memo(function StatsByCondition({ records }: Props
         </div>
       </div>
 
+      {/* ===== 期間・段位フィルター & CSV出力バー ===== */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 text-xs">
+            <Calendar size={14} className="text-indigo-500 dark:text-indigo-400 shrink-0" />
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              aria-label="開始日"
+              className="glass-input h-8 px-2 py-1 text-xs font-semibold tabular-nums rounded-lg"
+            />
+            <span className="text-slate-400 font-bold">〜</span>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              aria-label="終了日"
+              className="glass-input h-8 px-2 py-1 text-xs font-semibold tabular-nums rounded-lg"
+            />
+          </div>
+
+          <div className="inline-flex flex-wrap items-center gap-1">
+            {PERIOD_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => applyPreset(p.id)}
+                className="px-2 py-1 rounded-lg text-[11px] font-bold border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <select
+            value={effectiveDanFilter}
+            onChange={(e) => setDanFilter(e.target.value as DanFilter)}
+            aria-label="段位フィルター"
+            className="glass-input h-8 px-2.5 py-1 text-xs font-bold rounded-lg"
+          >
+            <option value="全段位">全段位</option>
+            {availableDans.map((d) => (
+              <option key={d} value={d}>
+                {d}時代
+              </option>
+            ))}
+          </select>
+
+          {(dateFrom || dateTo || effectiveDanFilter !== '全段位') && (
+            <button
+              type="button"
+              onClick={resetPeriodAndDan}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:text-rose-500 dark:hover:text-rose-400 transition-colors"
+            >
+              <RotateCcw size={12} /> 期間・段位解除
+            </button>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => downloadGamesCsv(filtered, { filtered: hasAnyFilter })}
+          disabled={filtered.length === 0}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+          title="現在表示中の条件で絞り込んだ対局をCSV出力（Excel対応 UTF-8 BOM付き）"
+        >
+          <Download size={13} />
+          <span>CSV出力 ({filtered.length}件)</span>
+        </button>
+      </div>
+
+      {rangeInverted && (
+        <div className="p-2.5 rounded-xl bg-rose-50/90 dark:bg-rose-500/10 border border-rose-300/70 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+          <AlertTriangle size={14} className="shrink-0" />
+          <span>開始日（{dateFrom}）が終了日（{dateTo}）より後になっています。日付範囲を確認してください。</span>
+        </div>
+      )}
+
       {!s ? (
-        <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-300 dark:border-slate-700">
-          この条件のデータがありません
+        <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 space-y-2">
+          <p>この条件のデータがありません</p>
+          {(dateFrom || dateTo || effectiveDanFilter !== '全段位') && (
+            <button
+              type="button"
+              onClick={resetPeriodAndDan}
+              className="text-xs text-indigo-600 dark:text-indigo-400 font-bold underline underline-offset-2"
+            >
+              期間・段位フィルターを解除する
+            </button>
+          )}
         </div>
       ) : (
         <>
@@ -667,6 +839,79 @@ const StatsByCondition = React.memo(function StatsByCondition({ records }: Props
                     </button>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          {/* ===== ⑤ 段位別比較（クリックで段位絞込） ===== */}
+          {danComparisons.length > 1 && (
+            <div className="space-y-2.5">
+              <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5 uppercase tracking-wider">
+                <Award size={14} className="text-indigo-500 dark:text-indigo-400" />
+                段位別比較（クリックで段位フィルター切替）
+              </h3>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-950/70 overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-right whitespace-nowrap tabular-nums">
+                    <thead className="bg-slate-100 dark:bg-slate-800/95 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-700">
+                      <tr>
+                        <th className="px-3 py-2.5 text-left">段位</th>
+                        <th className="px-3 py-2.5">対局</th>
+                        <th className="px-3 py-2.5">平順</th>
+                        <th className="px-3 py-2.5 text-center">順位</th>
+                        <th className="px-3 py-2.5 text-emerald-600 dark:text-emerald-400">トップ率</th>
+                        <th className="px-3 py-2.5 text-cyan-600 dark:text-cyan-400">連対率</th>
+                        <th className="px-3 py-2.5 text-rose-600 dark:text-rose-400">ラス率</th>
+                        <th className="px-3 py-2.5 text-indigo-600 dark:text-indigo-400">安定段位</th>
+                        <th className="px-3 py-2.5">獲得Pt</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/60">
+                      {danComparisons.map(({ dan, stats: ds }) => {
+                        const isActive = effectiveDanFilter === dan;
+                        return (
+                          <tr
+                            key={dan}
+                            onClick={() => setDanFilter(isActive ? '全段位' : dan)}
+                            className={`cursor-pointer transition-colors ${
+                              isActive
+                                ? 'bg-indigo-50/90 dark:bg-indigo-500/15'
+                                : 'hover:bg-slate-100/70 dark:hover:bg-slate-800/40'
+                            }`}
+                            title={isActive ? 'クリックで全段位に戻す' : `クリックで${dan}のみに絞り込み`}
+                          >
+                            <td className="px-3 py-2.5 text-left font-extrabold text-slate-800 dark:text-slate-100">
+                              <span className="inline-flex items-center gap-1.5">
+                                {dan}
+                                {isActive && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9.5px]">
+                                    選択中
+                                  </span>
+                                )}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2.5 font-semibold text-slate-700 dark:text-slate-200">{ds.count}</td>
+                            <td className="px-3 py-2.5 font-extrabold text-slate-800 dark:text-slate-100">{ds.avgRank.toFixed(2)}</td>
+                            <td className="px-3 py-2.5 text-center text-slate-600 dark:text-slate-300">{ds.ranks.join('-')}</td>
+                            <td className="px-3 py-2.5 font-semibold text-emerald-600 dark:text-emerald-400">{ds.topRate.toFixed(1)}%</td>
+                            <td className="px-3 py-2.5 font-semibold text-cyan-600 dark:text-cyan-400">{ds.renTaiRate.toFixed(1)}%</td>
+                            <td className="px-3 py-2.5 font-semibold text-rose-600 dark:text-rose-400">{ds.lastRate.toFixed(1)}%</td>
+                            <td className="px-3 py-2.5 font-bold text-indigo-600 dark:text-indigo-400">{ds.stableDan}</td>
+                            <td
+                              className={`px-3 py-2.5 font-bold ${
+                                ds.totalPt >= 0
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              {ds.totalPt > 0 ? `+${ds.totalPt}` : ds.totalPt}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}

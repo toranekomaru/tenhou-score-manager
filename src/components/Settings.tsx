@@ -15,7 +15,7 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
-import { danOrder } from '../utils/calculator';
+import { calculateHistory, danOrder, sortRecordsChronologically } from '../utils/calculator';
 import { clearSkippedKeys, loadSkippedKeys } from '../utils/importDedupe';
 import {
   ParsedBackupData,
@@ -25,6 +25,7 @@ import {
   parseBackupJson,
   restoreBackupData,
 } from '../utils/backup';
+import { downloadGamesCsv } from '../utils/recordFilterAndCsv';
 
 interface Props {
   settings: SettingsType;
@@ -104,6 +105,29 @@ export default function SettingsPanel({ settings }: Props) {
     setRating(clampedRating);
     setMsg('設定を保存しました');
     setTimeout(() => setMsg(''), 3000);
+  };
+
+  const handleExportCsv = async () => {
+    setExporting(true);
+    setBackupErr('');
+    setBackupMsg('');
+    try {
+      const raw = await db.gameRecords.orderBy('date').toArray();
+      const sorted = sortRecordsChronologically(raw);
+      const computed = calculateHistory(
+        sorted,
+        settings.currentDan,
+        settings.currentPoint,
+        settings.currentRating
+      );
+      const filename = downloadGamesCsv(computed, { filtered: false });
+      setBackupMsg(`CSVファイルを出力しました（${filename} / ${computed.length}件）。`);
+    } catch (err) {
+      console.error(err);
+      setBackupErr('CSVのエクスポート中にエラーが発生しました。');
+    } finally {
+      setExporting(false);
+    }
   };
 
   const handleExportBackup = async () => {
@@ -356,15 +380,27 @@ export default function SettingsPanel({ settings }: Props) {
               対局履歴 <strong>{recordCount}件</strong> / 恒久スキップ記録 <strong>{skippedKeyCount}件</strong> / 初期設定・目標設定
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleExportBackup}
-            disabled={exporting}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Download size={15} />
-            {exporting ? '書き出し中...' : 'JSONでバックアップ保存'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={exporting || recordCount === 0}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border border-emerald-300 dark:border-emerald-500/40 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+              title="Excel / Google スプレッドシート向けの全履歴CSVを書き出します"
+            >
+              <Download size={14} />
+              CSV出力
+            </button>
+            <button
+              type="button"
+              onClick={handleExportBackup}
+              disabled={exporting}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              <Download size={15} />
+              {exporting ? '書き出し中...' : 'JSONでバックアップ保存'}
+            </button>
+          </div>
         </div>
 
         {/* 復元ドロップゾーン */}

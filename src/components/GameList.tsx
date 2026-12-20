@@ -1,6 +1,15 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { GameRecord, Rank, Room, Rule } from '../types';
+import { Dan, GameRecord, Rank, Room, Rule } from '../types';
 import { db } from '../db/db';
+import {
+  DanFilter,
+  PeriodPreset,
+  downloadGamesCsv,
+  filterRecordsByPeriodAndDan,
+  getAvailableDans,
+  getPeriodPresetRange,
+  isDateRangeInverted,
+} from '../utils/recordFilterAndCsv';
 import {
   Trash2,
   Pencil,
@@ -11,6 +20,9 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Calendar,
+  Download,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface Props {
@@ -335,9 +347,19 @@ const GameRow = React.memo(function GameRow({
   );
 });
 
+const PERIOD_PRESETS: { id: PeriodPreset; label: string }[] = [
+  { id: 'thisMonth', label: '今月' },
+  { id: 'lastMonth', label: '先月' },
+  { id: 'last30Days', label: '直近30日' },
+  { id: 'thisYear', label: '今年' },
+];
+
 const GameList = React.memo(function GameList({ records }: Props) {
   const [tableFilter, setTableFilter] = useState<TableFilter>('all');
   const [rankFilter, setRankFilter] = useState<RankFilter>('all');
+  const [danFilter, setDanFilter] = useState<DanFilter>('全段位');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
   const [editingId, setEditingId] = useState<number | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
@@ -364,10 +386,20 @@ const GameList = React.memo(function GameList({ records }: Props) {
     }
   }, []);
 
-  const reversedRecords = useMemo(() => {
+  const availableDans = useMemo(() => getAvailableDans(records), [records]);
+  const effectiveDanFilter: DanFilter =
+    danFilter === '全段位' || availableDans.includes(danFilter as Dan) ? danFilter : '全段位';
+  const rangeInverted = isDateRangeInverted(dateFrom, dateTo);
+
+  const filteredChronological = useMemo(() => {
+    const byPeriodAndDan = filterRecordsByPeriodAndDan(records, {
+      dateFrom,
+      dateTo,
+      danFilter: effectiveDanFilter,
+    });
     const result: GameRecord[] = [];
-    for (let i = records.length - 1; i >= 0; i--) {
-      const r = records[i];
+    for (let i = 0; i < byPeriodAndDan.length; i++) {
+      const r = byPeriodAndDan[i];
       if (tableFilter === '鳳東' && !(r.room === '鳳凰卓' && r.rule === '東風')) continue;
       if (tableFilter === '鳳南' && !(r.room === '鳳凰卓' && r.rule === '東南')) continue;
       if (tableFilter === '特南' && !(r.room === '特上卓' && r.rule === '東南')) continue;
@@ -376,7 +408,29 @@ const GameList = React.memo(function GameList({ records }: Props) {
       result.push(r);
     }
     return result;
-  }, [records, tableFilter, rankFilter]);
+  }, [records, tableFilter, rankFilter, dateFrom, dateTo, effectiveDanFilter]);
+
+  const reversedRecords = useMemo(
+    () => [...filteredChronological].reverse(),
+    [filteredChronological]
+  );
+
+  const hasFilter =
+    tableFilter !== 'all' ||
+    rankFilter !== 'all' ||
+    effectiveDanFilter !== '全段位' ||
+    Boolean(dateFrom) ||
+    Boolean(dateTo);
+
+  const resetAllFilters = () => {
+    setTableFilter('all');
+    setRankFilter('all');
+    setDanFilter('全段位');
+    setDateFrom('');
+    setDateTo('');
+    setPage(1);
+    setEditingId(null);
+  };
 
   const totalCount = reversedRecords.length;
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
@@ -484,32 +538,107 @@ const GameList = React.memo(function GameList({ records }: Props) {
             <option value={100}>100件</option>
             <option value={200}>200件</option>
           </select>
-          {(tableFilter !== 'all' || rankFilter !== 'all') && (
+          {hasFilter && (
             <button
-              onClick={() => {
-                setTableFilter('all');
-                setRankFilter('all');
-                setPage(1);
-                setEditingId(null);
-              }}
+              onClick={resetAllFilters}
               className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-500 dark:hover:text-rose-400 transition-colors"
             >
               <RotateCcw size={12} />
               <span>クリア</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => downloadGamesCsv(filteredChronological, { filtered: hasFilter })}
+            disabled={totalCount === 0}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-500/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+            title="絞り込み結果（時系列昇順）をCSV出力（Excel対応 UTF-8 BOM付き）"
+          >
+            <Download size={13} />
+            <span>CSV</span>
+          </button>
+        </div>
+
+        {/* 2段目: 期間・段位フィルター */}
+        <div className="w-full flex flex-wrap items-center gap-2 pt-1">
+          <div className="inline-flex items-center gap-1.5 text-xs">
+            <Calendar size={13} className="text-indigo-500 dark:text-indigo-400 shrink-0" />
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => {
+                setDateFrom(e.target.value);
+                setPage(1);
+                setEditingId(null);
+              }}
+              aria-label="開始日"
+              className="glass-input h-8 px-2 py-1 text-xs font-semibold tabular-nums rounded-lg"
+            />
+            <span className="text-slate-400 font-bold">〜</span>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => {
+                setDateTo(e.target.value);
+                setPage(1);
+                setEditingId(null);
+              }}
+              aria-label="終了日"
+              className="glass-input h-8 px-2 py-1 text-xs font-semibold tabular-nums rounded-lg"
+            />
+          </div>
+
+          <div className="inline-flex flex-wrap items-center gap-1">
+            {PERIOD_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  const range = getPeriodPresetRange(p.id);
+                  setDateFrom(range.from);
+                  setDateTo(range.to);
+                  setPage(1);
+                  setEditingId(null);
+                }}
+                className="px-2 py-1 rounded-lg text-[11px] font-bold border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <select
+            value={effectiveDanFilter}
+            onChange={(e) => {
+              setDanFilter(e.target.value as DanFilter);
+              setPage(1);
+              setEditingId(null);
+            }}
+            aria-label="段位フィルター"
+            className="glass-input h-8 px-2.5 py-1 text-xs font-bold rounded-lg"
+          >
+            <option value="全段位">全段位</option>
+            {availableDans.map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
+
+      {rangeInverted && (
+        <div className="p-2.5 rounded-xl bg-rose-50/90 dark:bg-rose-500/10 border border-rose-300/70 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+          <AlertTriangle size={14} className="shrink-0" />
+          <span>開始日（{dateFrom}）が終了日（{dateTo}）より後になっています。日付範囲を確認してください。</span>
+        </div>
+      )}
 
       {totalCount === 0 ? (
         <div className="py-12 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400">
           <p className="text-sm font-semibold">条件に一致する対局履歴がありません。</p>
           <button
-            onClick={() => {
-              setTableFilter('all');
-              setRankFilter('all');
-              setPage(1);
-            }}
+            onClick={resetAllFilters}
             className="mt-2 text-xs text-indigo-600 dark:text-indigo-400 font-bold underline underline-offset-2"
           >
             フィルターを解除する
