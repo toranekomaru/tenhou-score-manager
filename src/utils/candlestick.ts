@@ -1,5 +1,5 @@
 import { Dan, GameRecord, Room, Rule } from '../types';
-import { accumulateStableDan, danOrder, formatStableDan } from './calculator';
+import { accumulateWeightedStableDan, danOrder, formatStableDan } from './calculator';
 
 export type CandlestickMetric = 'rating' | 'cumulativePt' | 'point';
 export type CandlestickTimeframe = 'day' | 'week' | 'month' | 'games';
@@ -360,7 +360,7 @@ export function buildCandlesticks(
       if (r.rank >= 1 && r.rank <= 4) ranks[r.rank - 1] += 1;
       if (r.rule === '東風') eastCount += 1;
       else if (r.rule === '東南') southCount += 1;
-      accumulateStableDan(sdAcc, r.room, r.rank);
+      accumulateWeightedStableDan(sdAcc, r.room, r.rule, r.rank);
 
       if (!isFiltered && r.danAfter) {
         const prevDan: Dan =

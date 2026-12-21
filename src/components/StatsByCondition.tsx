@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { Dan, GameRecord, Room, Rule } from '../types';
-import { accumulateStableDan, computeStableDan, danOrder } from '../utils/calculator';
+import { accumulateWeightedStableDan, computeStableDan, danOrder, formatStableDan } from '../utils/calculator';
 import {
   DanFilter,
   PeriodPreset,
@@ -53,6 +53,10 @@ interface ComputedStats {
   avgPt: number;
   stableDan: string;
   stableDanNum: number | null;
+  eastCount: number;
+  southCount: number;
+  eastStableDan: string;
+  southStableDan: string;
   totalRDelta: number;
   avgRDelta: number;
 }
@@ -63,6 +67,10 @@ function computeStats(filtered: GameRecord[]): ComputedStats {
   const ranks: [number, number, number, number] = [0, 0, 0, 0];
   let totalPt = 0;
   const sdAcc = { sdNum: 0, sdDen: 0 };
+  const eastAcc = { sdNum: 0, sdDen: 0 };
+  const southAcc = { sdNum: 0, sdDen: 0 };
+  let eastCount = 0;
+  let southCount = 0;
   let totalRDelta = 0;
 
   for (let i = 0; i < count; i++) {
@@ -71,7 +79,14 @@ function computeStats(filtered: GameRecord[]): ComputedStats {
     if (r.rank >= 1 && r.rank <= 4) ranks[r.rank - 1] += 1;
     totalPt += r.delta || 0;
     totalRDelta += r.ratingDelta || 0;
-    accumulateStableDan(sdAcc, r.room, r.rank);
+    accumulateWeightedStableDan(sdAcc, r.room, r.rule, r.rank);
+    if (r.rule === '東風') {
+      eastCount += 1;
+      accumulateWeightedStableDan(eastAcc, r.room, r.rule, r.rank);
+    } else {
+      southCount += 1;
+      accumulateWeightedStableDan(southAcc, r.room, r.rule, r.rank);
+    }
   }
 
   const avgRank = rankSum / count;
@@ -90,6 +105,8 @@ function computeStats(filtered: GameRecord[]): ComputedStats {
   const avgRDelta = totalRDelta / count;
   const stableDanNum = computeStableDan(sdAcc.sdNum, sdAcc.sdDen);
   const stableDan = stableDanNum !== null ? stableDanNum.toFixed(2) : '-';
+  const eastStableDan = formatStableDan(eastAcc.sdNum, eastAcc.sdDen);
+  const southStableDan = formatStableDan(southAcc.sdNum, southAcc.sdDen);
 
   return {
     count,
@@ -104,6 +121,10 @@ function computeStats(filtered: GameRecord[]): ComputedStats {
     avgPt,
     stableDan,
     stableDanNum,
+    eastCount,
+    southCount,
+    eastStableDan,
+    southStableDan,
     totalRDelta,
     avgRDelta,
   };
@@ -467,9 +488,16 @@ const StatsByCondition = React.memo(function StatsByCondition({ records }: Props
                 {s.stableDan}
                 <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 ml-1">段</span>
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums flex items-center justify-between">
-                <span>対象 {s.count}戦</span>
-                <span>ラス {s.ranks[3]}回</span>
+              <div className="space-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                <div className="flex items-center justify-between">
+                  <span>対象 {s.count}戦</span>
+                  <span>ラス {s.ranks[3]}回</span>
+                </div>
+                {s.eastCount > 0 && s.southCount > 0 && (
+                  <div className="text-[10px] text-indigo-600/90 dark:text-indigo-300/90">
+                    東風 {s.eastCount}戦({s.eastStableDan}) / 東南 {s.southCount}戦({s.southStableDan})
+                  </div>
+                )}
               </div>
             </div>
 

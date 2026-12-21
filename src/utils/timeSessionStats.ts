@@ -1,5 +1,5 @@
 import { GameRecord, Rank, Room, Rule } from '../types';
-import { accumulateStableDan, computeStableDan } from './calculator';
+import { accumulateWeightedStableDan, computeStableDan } from './calculator';
 
 export interface ParsedDateTime {
   year: number;
@@ -86,7 +86,7 @@ function addRecordToBucket(b: BucketStats, r: GameRecord): void {
   if (r.rank >= 1 && r.rank <= 4) b.ranks[r.rank - 1] += 1;
   b.totalPt += r.delta ?? 0;
   b.totalRDelta += r.ratingDelta ?? 0;
-  accumulateStableDan(b, r.room, r.rank);
+  accumulateWeightedStableDan(b, r.room, r.rule, r.rank);
 }
 
 function finalizeBucket(b: BucketStats): BucketStats {

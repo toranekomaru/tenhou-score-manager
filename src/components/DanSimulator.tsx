@@ -34,10 +34,13 @@ import { danConfig, danOrder } from '../utils/calculator';
 import {
   SimBasis,
   SimScope,
+  SimRuleMode,
   RankRates,
   RankCounts,
+  MixedRateProfile,
   GoalSettings,
   getDefaultRoomAndRule,
+  getDefaultSimRuleMode,
   isValidRoomForDan,
   loadGoalSettings,
   saveGoalSettings,
@@ -46,8 +49,9 @@ import {
   summarizeRecordsForSim,
   normalizeRates,
   calcBoundaryInfo,
-  calcBreakeven,
+  calcMixedBreakeven,
   calcStableDanByRoom,
+  calcStableDanFromProfile,
   runDanDpSimulation,
   buildRoadmap,
   simulateScenario,
@@ -64,6 +68,12 @@ const BASIS_OPTIONS: { id: SimBasis; label: string }[] = [
   { id: 'recent300', label: '直近300戦' },
   { id: 'recent500', label: '直近500戦' },
   { id: 'custom', label: 'カスタム' },
+];
+
+const RULE_MODE_OPTIONS: { id: SimRuleMode; label: string }[] = [
+  { id: '混合', label: '東風＋東南' },
+  { id: '東南', label: '東南' },
+  { id: '東風', label: '東風' },
 ];
 
 const RANK_LABELS = ['1位', '2位', '3位', '4位'] as const;
@@ -84,6 +94,14 @@ function formatSigned(val: number, decimals = 0, unit = ''): string {
 function formatPct(rate: number | null, decimals = 1): string {
   if (rate === null || !Number.isFinite(rate)) return '-';
   return `${(rate * 100).toFixed(decimals)}%`;
+}
+
+function ratesToRoundedPct(rates: RankRates): [number, number, number, number] {
+  const norm = normalizeRates(rates);
+  const rounded = norm.map((v) => Math.round(v * 1000) / 10) as [number, number, number, number];
+  const diff = Math.round((100 - (rounded[0] + rounded[1] + rounded[2] + rounded[3])) * 10) / 10;
+  rounded[0] = Math.round((rounded[0] + diff) * 10) / 10;
+  return rounded;
 }
 
 function getCurrentMonthPrefix(): string {
@@ -165,10 +183,20 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
   );
 
   const [selectedRoom, setSelectedRoom] = useState<Room>(defaultRR.room);
-  const [selectedRule, setSelectedRule] = useState<Rule>(defaultRR.rule);
+  const [selectedRuleMode, setSelectedRuleMode] = useState<SimRuleMode>(() =>
+    getDefaultSimRuleMode(records, defaultRR.room)
+  );
   const [basis, setBasis] = useState<SimBasis>(records.length > 0 ? 'all' : 'custom');
   const [scope, setScope] = useState<SimScope>('matched');
-  const [customPct, setCustomPct] = useState<[number, number, number, number]>([25, 25, 25, 25]);
+
+  // カスタム着順分布（東風・東南それぞれ個別に調整可能）
+  const [customEastPct, setCustomEastPct] = useState<[number, number, number, number]>([25, 25, 25, 25]);
+  const [customSouthPct, setCustomSouthPct] = useState<[number, number, number, number]>([25, 25, 25, 25]);
+  const [customEastRatioPct, setCustomEastRatioPct] = useState<number>(50);
+  const [customEditTarget, setCustomEditTarget] = useState<Rule>('東南');
+
+  // 着順シナリオ電卓（混合モード時は東南/東風を選択可能）
+  const [scenarioRuleInMixed, setScenarioRuleInMixed] = useState<Rule>('東南');
   const [scenarioCounts, setScenarioCounts] = useState<RankCounts>([0, 0, 0, 0]);
   const [showGoalEditor, setShowGoalEditor] = useState(false);
 
@@ -178,6 +206,7 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
 
   const canPhoenix = isValidRoomForDan('鳳凰卓', currentDan);
   const effectiveRoom: Room = selectedRoom === '鳳凰卓' && !canPhoenix ? '特上卓' : selectedRoom;
+  const isMixed = selectedRuleMode === '混合';
 
   useEffect(() => {
     saveGoalSettings(goals);
@@ -185,44 +214,111 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
 
   const recordStats = useMemo(() => {
     const b = basis === 'custom' ? 'all' : basis;
-    return summarizeRecordsForSim(records, effectiveRoom, selectedRule, b, scope);
-  }, [records, effectiveRoom, selectedRule, basis, scope]);
+    return summarizeRecordsForSim(records, effectiveRoom, selectedRuleMode, b, scope);
+  }, [records, effectiveRoom, selectedRuleMode, basis, scope]);
 
   const allScopeCount = useMemo(
-    () => records.filter((r) => r.room === effectiveRoom && r.rule === selectedRule).length,
-    [records, effectiveRoom, selectedRule]
+    () =>
+      selectedRuleMode === '混合'
+        ? records.filter((r) => r.room === effectiveRoom).length
+        : records.filter((r) => r.room === effectiveRoom && r.rule === selectedRuleMode).length,
+    [records, effectiveRoom, selectedRuleMode]
   );
 
-  const customSum = useMemo(
-    () => Math.round((customPct[0] + customPct[1] + customPct[2] + customPct[3]) * 10) / 10,
-    [customPct]
+  const activeCustomTarget: Rule = isMixed ? customEditTarget : selectedRuleMode;
+  const activeCustomPct = activeCustomTarget === '東風' ? customEastPct : customSouthPct;
+  const activeCustomSum = useMemo(
+    () => Math.round((activeCustomPct[0] + activeCustomPct[1] + activeCustomPct[2] + activeCustomPct[3]) * 10) / 10,
+    [activeCustomPct]
   );
 
-  const activeRates: RankRates = useMemo(() => {
+  const activeProfile: MixedRateProfile = useMemo(() => {
     if (basis === 'custom') {
-      return normalizeRates([
-        customPct[0] / 100,
-        customPct[1] / 100,
-        customPct[2] / 100,
-        customPct[3] / 100,
+      const eRates = normalizeRates([
+        customEastPct[0] / 100,
+        customEastPct[1] / 100,
+        customEastPct[2] / 100,
+        customEastPct[3] / 100,
       ]);
+      const sRates = normalizeRates([
+        customSouthPct[0] / 100,
+        customSouthPct[1] / 100,
+        customSouthPct[2] / 100,
+        customSouthPct[3] / 100,
+      ]);
+      return {
+        mode: selectedRuleMode,
+        eastRatio:
+          selectedRuleMode === '東風'
+            ? 1
+            : selectedRuleMode === '東南'
+            ? 0
+            : Math.max(0, Math.min(1, customEastRatioPct / 100)),
+        eastRates: eRates,
+        southRates: sRates,
+      };
     }
-    if (!recordStats.hasRecords) return [0.25, 0.25, 0.25, 0.25];
-    return recordStats.rates;
-  }, [basis, customPct, recordStats]);
+
+    if (!recordStats.hasRecords) {
+      return {
+        mode: selectedRuleMode,
+        eastRatio: selectedRuleMode === '東風' ? 1 : selectedRuleMode === '東南' ? 0 : 0.5,
+        eastRates: [0.25, 0.25, 0.25, 0.25],
+        southRates: [0.25, 0.25, 0.25, 0.25],
+      };
+    }
+
+    return {
+      mode: selectedRuleMode,
+      eastRatio:
+        selectedRuleMode === '東風'
+          ? 1
+          : selectedRuleMode === '東南'
+          ? 0
+          : recordStats.eastRatio,
+      eastRates: recordStats.eastCount > 0 ? recordStats.eastRates : recordStats.rates,
+      southRates: recordStats.southCount > 0 ? recordStats.southRates : recordStats.rates,
+    };
+  }, [basis, selectedRuleMode, customEastPct, customSouthPct, customEastRatioPct, recordStats]);
+
+  // 1戦あたりの実効着順率（東風・東南混合時は比率加重平均）
+  const activeRates: RankRates = useMemo(() => {
+    if (activeProfile.mode === '東風') return normalizeRates(activeProfile.eastRates);
+    if (activeProfile.mode === '東南') return normalizeRates(activeProfile.southRates);
+    const pE = activeProfile.eastRatio;
+    const pS = 1 - pE;
+    const e = normalizeRates(activeProfile.eastRates);
+    const s = normalizeRates(activeProfile.southRates);
+    return normalizeRates([
+      pE * e[0] + pS * s[0],
+      pE * e[1] + pS * s[1],
+      pE * e[2] + pS * s[2],
+      pE * e[3] + pS * s[3],
+    ]);
+  }, [activeProfile]);
 
   const activeStableDan = useMemo(() => {
     if (basis === 'custom') {
-      const scaled: RankCounts = [
-        activeRates[0] * 1000,
-        activeRates[1] * 1000,
-        activeRates[2] * 1000,
-        activeRates[3] * 1000,
-      ];
-      return calcStableDanByRoom(scaled, effectiveRoom);
+      return calcStableDanFromProfile(effectiveRoom, activeProfile);
     }
     return recordStats.stableDanNum;
-  }, [basis, activeRates, effectiveRoom, recordStats.stableDanNum]);
+  }, [basis, effectiveRoom, activeProfile, recordStats.stableDanNum]);
+
+  const eastStableDanSub = useMemo(() => {
+    if (basis === 'custom') {
+      const e = normalizeRates(activeProfile.eastRates);
+      return calcStableDanByRoom([e[0] * 1000, e[1] * 1000, e[2] * 1000, e[3] * 1000], effectiveRoom);
+    }
+    return recordStats.eastStableDanNum;
+  }, [basis, activeProfile.eastRates, effectiveRoom, recordStats.eastStableDanNum]);
+
+  const southStableDanSub = useMemo(() => {
+    if (basis === 'custom') {
+      const s = normalizeRates(activeProfile.southRates);
+      return calcStableDanByRoom([s[0] * 1000, s[1] * 1000, s[2] * 1000, s[3] * 1000], effectiveRoom);
+    }
+    return recordStats.southStableDanNum;
+  }, [basis, activeProfile.southRates, effectiveRoom, recordStats.southStableDanNum]);
 
   const activeAvgRank = useMemo(() => {
     if (basis === 'custom') {
@@ -236,14 +332,28 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
     return recordStats.avgRank;
   }, [basis, activeRates, recordStats.avgRank]);
 
+  // ゲージ・境界計算（混合時は東南・東風両方の境界を算出し、主表示は割合が多い方）
+  const primarySingleRule: Rule = isMixed
+    ? activeProfile.eastRatio > 0.5
+      ? '東風'
+      : '東南'
+    : selectedRuleMode;
   const boundary = useMemo(
-    () => calcBoundaryInfo(currentDan, currentPoint, effectiveRoom, selectedRule),
-    [currentDan, currentPoint, effectiveRoom, selectedRule]
+    () => calcBoundaryInfo(currentDan, currentPoint, effectiveRoom, primarySingleRule),
+    [currentDan, currentPoint, effectiveRoom, primarySingleRule]
+  );
+  const boundaryEast = useMemo(
+    () => calcBoundaryInfo(currentDan, currentPoint, effectiveRoom, '東風'),
+    [currentDan, currentPoint, effectiveRoom]
+  );
+  const boundarySouth = useMemo(
+    () => calcBoundaryInfo(currentDan, currentPoint, effectiveRoom, '東南'),
+    [currentDan, currentPoint, effectiveRoom]
   );
 
   const breakeven = useMemo(
-    () => calcBreakeven(effectiveRoom, selectedRule, currentDan, activeRates),
-    [effectiveRoom, selectedRule, currentDan, activeRates]
+    () => calcMixedBreakeven(effectiveRoom, currentDan, activeProfile),
+    [effectiveRoom, currentDan, activeProfile]
   );
 
   const dpResult = useMemo(
@@ -252,12 +362,13 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
         dan: currentDan,
         point: currentPoint,
         room: effectiveRoom,
-        rule: selectedRule,
+        rule: primarySingleRule,
         rates: activeRates,
+        mixedProfile: activeProfile,
         maxGames: 1500,
         chartMaxGames: 500,
       }),
-    [currentDan, currentPoint, effectiveRoom, selectedRule, activeRates]
+    [currentDan, currentPoint, effectiveRoom, primarySingleRule, activeRates, activeProfile]
   );
 
   const roadmap = useMemo(
@@ -267,22 +378,25 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
         currentPoint,
         targetDan: goals.targetDan,
         room: effectiveRoom,
-        rule: selectedRule,
+        rule: primarySingleRule,
         rates: activeRates,
+        mixedProfile: activeProfile,
       }),
-    [currentDan, currentPoint, goals.targetDan, effectiveRoom, selectedRule, activeRates]
+    [currentDan, currentPoint, goals.targetDan, effectiveRoom, primarySingleRule, activeRates, activeProfile]
   );
 
+  const effectiveScenarioRule: Rule = isMixed ? scenarioRuleInMixed : selectedRuleMode;
+  const scenarioBoundary = effectiveScenarioRule === '東風' ? boundaryEast : boundarySouth;
   const scenarioResult = useMemo(
     () =>
       simulateScenario({
         dan: currentDan,
         point: currentPoint,
         room: effectiveRoom,
-        rule: selectedRule,
+        rule: effectiveScenarioRule,
         counts: scenarioCounts,
       }),
-    [currentDan, currentPoint, effectiveRoom, selectedRule, scenarioCounts]
+    [currentDan, currentPoint, effectiveRoom, effectiveScenarioRule, scenarioCounts]
   );
 
   const { thisMonthGames, maxRatingEver } = useMemo(() => {
@@ -341,7 +455,8 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
 
   const updateCustomPct = (idx: number, raw: number) => {
     const val = Number.isFinite(raw) ? Math.max(0, Math.min(100, Math.round(raw * 10) / 10)) : 0;
-    setCustomPct((prev) => {
+    const setter = activeCustomTarget === '東風' ? setCustomEastPct : setCustomSouthPct;
+    setter((prev) => {
       const next: [number, number, number, number] = [...prev];
       next[idx] = val;
       return next;
@@ -349,25 +464,29 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
   };
 
   const handleNormalizeCustom = () => {
-    const norm = normalizeRates([
-      customPct[0] / 100,
-      customPct[1] / 100,
-      customPct[2] / 100,
-      customPct[3] / 100,
-    ]);
-    const rounded = norm.map((v) => Math.round(v * 1000) / 10) as [number, number, number, number];
-    const diff = Math.round((100 - (rounded[0] + rounded[1] + rounded[2] + rounded[3])) * 10) / 10;
-    rounded[0] = Math.round((rounded[0] + diff) * 10) / 10;
-    setCustomPct(rounded);
+    const setter = activeCustomTarget === '東風' ? setCustomEastPct : setCustomSouthPct;
+    setter(
+      ratesToRoundedPct([
+        activeCustomPct[0] / 100,
+        activeCustomPct[1] / 100,
+        activeCustomPct[2] / 100,
+        activeCustomPct[3] / 100,
+      ])
+    );
   };
 
   const handleLoadActualToCustom = () => {
-    const src = summarizeRecordsForSim(records, effectiveRoom, selectedRule, 'all', scope);
+    const src = summarizeRecordsForSim(records, effectiveRoom, selectedRuleMode, 'all', scope);
     if (!src.hasRecords) return;
-    const rounded = src.rates.map((v) => Math.round(v * 1000) / 10) as [number, number, number, number];
-    const diff = Math.round((100 - (rounded[0] + rounded[1] + rounded[2] + rounded[3])) * 10) / 10;
-    rounded[0] = Math.round((rounded[0] + diff) * 10) / 10;
-    setCustomPct(rounded);
+    if (isMixed) {
+      setCustomEastRatioPct(Math.round(src.eastRatio * 100));
+      if (src.eastCount > 0) setCustomEastPct(ratesToRoundedPct(src.eastRates));
+      if (src.southCount > 0) setCustomSouthPct(ratesToRoundedPct(src.southRates));
+    } else if (selectedRuleMode === '東風') {
+      setCustomEastPct(ratesToRoundedPct(src.rates));
+    } else {
+      setCustomSouthPct(ratesToRoundedPct(src.rates));
+    }
   };
 
   const adjustScenario = (idx: number, diff: number) => {
@@ -395,22 +514,45 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
   const initialMarkerPct = Math.max(0, Math.min(100, (boundary.initialPt / boundary.promotionPt) * 100));
 
   const statusChips: { label: string; className: string }[] = [];
-  if (boundary.isPromoteNextSecond) {
-    statusChips.push({
-      label: boundary.isMaxDan ? '次2着以上で天鳳位' : '次2着以上で昇段リーチ',
-      className: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
-    });
-  } else if (boundary.isPromoteNextTop) {
-    statusChips.push({
-      label: boundary.isMaxDan ? '次トップで天鳳位' : '次トップで昇段リーチ',
-      className: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
-    });
-  }
-  if (boundary.isDemoteNextLast) {
-    statusChips.push({
-      label: '次ラスで降段警戒',
-      className: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
-    });
+  if (isMixed) {
+    if (boundaryEast.isPromoteNextTop || boundarySouth.isPromoteNextTop) {
+      const detail =
+        boundaryEast.isPromoteNextTop && boundarySouth.isPromoteNextTop
+          ? '次トップで昇段リーチ'
+          : '東南なら次トップで昇段リーチ';
+      statusChips.push({
+        label: boundary.isMaxDan ? '次トップ圏内で天鳳位' : detail,
+        className: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+      });
+    }
+    if (boundaryEast.isDemoteNextLast || boundarySouth.isDemoteNextLast) {
+      const detail =
+        boundaryEast.isDemoteNextLast && boundarySouth.isDemoteNextLast
+          ? '次ラスで降段警戒'
+          : '東南は次ラスで降段警戒';
+      statusChips.push({
+        label: detail,
+        className: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
+      });
+    }
+  } else {
+    if (boundary.isPromoteNextSecond) {
+      statusChips.push({
+        label: boundary.isMaxDan ? '次2着以上で天鳳位' : '次2着以上で昇段リーチ',
+        className: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+      });
+    } else if (boundary.isPromoteNextTop) {
+      statusChips.push({
+        label: boundary.isMaxDan ? '次トップで天鳳位' : '次トップで昇段リーチ',
+        className: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+      });
+    }
+    if (boundary.isDemoteNextLast) {
+      statusChips.push({
+        label: '次ラスで降段警戒',
+        className: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
+      });
+    }
   }
   if (statusChips.length === 0) {
     statusChips.push({
@@ -418,6 +560,11 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
       className: 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300/60 dark:border-slate-700',
     });
   }
+
+  const eastPctLabel = Math.round(activeProfile.eastRatio * 100);
+  const southPctLabel = 100 - eastPctLabel;
+  const activeModeLabel =
+    selectedRuleMode === '混合' ? `東風${eastPctLabel}%＋東南${southPctLabel}%` : selectedRuleMode;
 
   return (
     <div className="space-y-6">
@@ -451,18 +598,18 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
           </div>
 
           <div className="inline-flex bg-slate-200/80 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-300/60 dark:border-slate-700/60">
-            {(['東南', '東風'] as Rule[]).map((rl) => (
+            {RULE_MODE_OPTIONS.map((opt) => (
               <button
-                key={rl}
+                key={opt.id}
                 type="button"
-                onClick={() => setSelectedRule(rl)}
+                onClick={() => setSelectedRuleMode(opt.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                  selectedRule === rl
+                  selectedRuleMode === opt.id
                     ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
-                {rl}
+                {opt.label}
               </button>
             ))}
           </div>
@@ -507,16 +654,19 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
         <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-500/10 border border-amber-300/70 dark:border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
           <span className="flex items-center gap-1.5">
             <AlertTriangle size={14} className="shrink-0" />
-            {effectiveRoom}・{selectedRule} の対局履歴がありません（仮で均等25%として試算中）。
+            {effectiveRoom}・{selectedRuleMode === '混合' ? '東風/東南' : selectedRuleMode} の対局履歴がありません（仮で均等25%として試算中）。
           </span>
           <div className="flex items-center gap-2">
             {records.length > 0 && (
               <button
                 type="button"
-                onClick={() => setScope('allTables')}
+                onClick={() => {
+                  setScope('allTables');
+                  if (selectedRuleMode !== '混合') setSelectedRuleMode('混合');
+                }}
                 className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px]"
               >
-                全卓の着順分布を使う
+                全卓・全ルールを使う
               </button>
             )}
             <button
@@ -599,7 +749,7 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
               <div
                 className="absolute -top-1 -bottom-1 w-0.5 bg-rose-600 dark:bg-rose-400"
                 style={{ left: `${lastPreviewPct}%` }}
-                title={`次1戦ラス: ${boundary.isDemoteNextLast ? '降段' : `${boundary.previewLastPt}pt`}`}
+                title={`${primarySingleRule}次1戦ラス: ${boundary.isDemoteNextLast ? '降段' : `${boundary.previewLastPt}pt`}`}
               />
             )}
             <div
@@ -619,11 +769,11 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
               {boundary.rankDeltas && (
                 <>
                   <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                    次1位 {formatSigned(boundary.rankDeltas[0], 0, 'pt')} →{' '}
+                    {isMixed ? `${primarySingleRule}` : ''}次1位 {formatSigned(boundary.rankDeltas[0], 0, 'pt')} →{' '}
                     {boundary.isPromoteNextTop ? promoTargetLabel : `${boundary.previewTopPt}pt`}
                   </span>
                   <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
-                    次4位 {formatSigned(boundary.rankDeltas[3], 0, 'pt')} →{' '}
+                    {isMixed ? `${primarySingleRule}` : ''}次4位 {formatSigned(boundary.rankDeltas[3], 0, 'pt')} →{' '}
                     {boundary.isDemoteNextLast ? '降段' : `${boundary.previewLastPt}pt`}
                   </span>
                 </>
@@ -645,7 +795,12 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
               <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 ml-1">pt</span>
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {boundary.topToPromote !== null ? (
+              {isMixed ? (
+                <>
+                  東南1位 <strong className="text-slate-700 dark:text-slate-200">{boundarySouth.topToPromote}回</strong>
+                  {' / '}東風1位 <strong className="text-slate-700 dark:text-slate-200">{boundaryEast.topToPromote}回</strong>
+                </>
+              ) : boundary.topToPromote !== null ? (
                 <>
                   連続1位 <strong className="text-slate-700 dark:text-slate-200">{boundary.topToPromote}回</strong>
                   {boundary.secondToPromote !== null && (
@@ -674,8 +829,17 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
                   <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 ml-1">pt</span>
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  連続ラス <strong className="text-slate-700 dark:text-slate-200">{boundary.lastToDemote}回</strong>で降段
-                  （<strong className="text-slate-700 dark:text-slate-200">{boundary.survivableLasts}ラス</strong>耐え）
+                  {isMixed ? (
+                    <>
+                      東南 <strong className="text-slate-700 dark:text-slate-200">{boundarySouth.survivableLasts}ラス</strong>耐え
+                      {' / '}東風 <strong className="text-slate-700 dark:text-slate-200">{boundaryEast.survivableLasts}ラス</strong>耐え
+                    </>
+                  ) : (
+                    <>
+                      連続ラス <strong className="text-slate-700 dark:text-slate-200">{boundary.lastToDemote}回</strong>で降段
+                      （<strong className="text-slate-700 dark:text-slate-200">{boundary.survivableLasts}ラス</strong>耐え）
+                    </>
+                  )}
                 </div>
               </>
             )}
@@ -683,29 +847,50 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
 
           <div className="rounded-xl p-3.5 bg-white/90 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/70 space-y-1 tabular-nums">
             <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 flex items-center gap-1">
-              <Sparkles size={13} /> 期待Pt / 戦（{currentDan}）
+              <Sparkles size={13} /> 期待Pt・安定段位（{currentDan}）
             </div>
-            <div
-              className={`text-2xl font-black leading-none ${
-                breakeven && breakeven.evPt > 0
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : breakeven && breakeven.evPt < 0
-                  ? 'text-rose-600 dark:text-rose-400'
-                  : 'text-slate-700 dark:text-slate-200'
-              }`}
-            >
-              {breakeven ? formatSigned(breakeven.evPt, 1) : '-'}
-              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 ml-1">pt</span>
+            <div className="flex items-baseline justify-between gap-2">
+              <div
+                className={`text-2xl font-black leading-none ${
+                  breakeven && breakeven.evPt > 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : breakeven && breakeven.evPt < 0
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                {breakeven ? formatSigned(breakeven.evPt, 1) : '-'}
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 ml-0.5">pt/戦</span>
+              </div>
+              <span className="text-sm font-black text-indigo-600 dark:text-indigo-400">
+                {activeStableDan !== null ? `安定 ${activeStableDan.toFixed(2)}段` : '安定 -'}
+              </span>
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              100戦換算{' '}
-              <strong className="text-slate-700 dark:text-slate-200">
-                {breakeven ? formatSigned(breakeven.evPer100, 0, 'pt') : '-'}
-              </strong>
-              {' '}/ 安定{' '}
-              <strong className="text-indigo-600 dark:text-indigo-400">
-                {activeStableDan !== null ? `${activeStableDan.toFixed(2)}段` : '-'}
-              </strong>
+            <div className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-snug">
+              {isMixed ? (
+                <>
+                  <span>
+                    東風{basis === 'custom' ? `${eastPctLabel}%` : `${recordStats.eastCount}戦`}:{' '}
+                    <strong className="text-slate-700 dark:text-slate-200">
+                      {eastStableDanSub !== null ? `${eastStableDanSub.toFixed(2)}段` : '-'}
+                    </strong>
+                  </span>
+                  {' / '}
+                  <span>
+                    東南{basis === 'custom' ? `${southPctLabel}%` : `${recordStats.southCount}戦`}:{' '}
+                    <strong className="text-slate-700 dark:text-slate-200">
+                      {southStableDanSub !== null ? `${southStableDanSub.toFixed(2)}段` : '-'}
+                    </strong>
+                  </span>
+                </>
+              ) : (
+                <>
+                  100戦換算{' '}
+                  <strong className="text-slate-700 dark:text-slate-200">
+                    {breakeven ? formatSigned(breakeven.evPer100, 0, 'pt') : '-'}
+                  </strong>
+                </>
+              )}
             </div>
           </div>
 
@@ -751,27 +936,37 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
             </div>
           </div>
         </div>
+
+        {isMixed && (
+          <div className="flex items-center gap-1.5 text-[10.5px] text-indigo-700/90 dark:text-indigo-300/90 pt-0.5">
+            <Info size={12} className="shrink-0" />
+            <span>
+              東風（1.0倍）と東南（1.5倍）の配点重みおよび各ルールの着順分布・打数比率（{activeModeLabel}）をそれぞれ考慮して安定段位・期待Pt・確率を算出しています。
+            </span>
+          </div>
+        )}
       </div>
 
+      {/* カスタム着順分布パネル（混合時は東風/東南それぞれの比率＆着順を設定可能） */}
       {basis === 'custom' && (
         <div className="rounded-2xl p-4 bg-slate-50/90 dark:bg-slate-800/50 border border-indigo-200/80 dark:border-indigo-500/30 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-extrabold text-indigo-700 dark:text-indigo-300">
               <SlidersHorizontal size={14} />
-              カスタム着順分布（仮想の腕前・改善シナリオ）
+              カスタム着順分布（{isMixed ? `${activeCustomTarget}用を編集中` : `${selectedRuleMode}用`}）
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <span
                 className={`px-2 py-0.5 rounded-md text-[11px] font-bold tabular-nums ${
-                  Math.abs(customSum - 100) < 0.05
+                  Math.abs(activeCustomSum - 100) < 0.05
                     ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                     : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                 }`}
               >
-                合計 {customSum.toFixed(1)}%
-                {Math.abs(customSum - 100) >= 0.05 && '（正規化して計算中）'}
+                合計 {activeCustomSum.toFixed(1)}%
+                {Math.abs(activeCustomSum - 100) >= 0.05 && '（正規化して計算中）'}
               </span>
-              {Math.abs(customSum - 100) >= 0.05 && (
+              {Math.abs(activeCustomSum - 100) >= 0.05 && (
                 <button
                   type="button"
                   onClick={handleNormalizeCustom}
@@ -791,7 +986,10 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
               )}
               <button
                 type="button"
-                onClick={() => setCustomPct([25, 25, 25, 25])}
+                onClick={() => {
+                  if (activeCustomTarget === '東風') setCustomEastPct([25, 25, 25, 25]);
+                  else setCustomSouthPct([25, 25, 25, 25]);
+                }}
                 className="px-2 py-1 rounded-lg text-[11px] font-bold border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
               >
                 均等25%
@@ -799,41 +997,87 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {RANK_LABELS.map((label, i) => (
-              <div
-                key={label}
-                className="rounded-xl p-3 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/70 space-y-2"
-              >
-                <div className="flex items-center justify-between">
-                  <span className={`text-xs font-extrabold ${RANK_TEXT_CLASS[i]}`}>{label}率</span>
-                  <div className="flex items-center gap-1">
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.5}
-                      value={customPct[i]}
-                      onChange={(e) => updateCustomPct(i, Number(e.target.value))}
-                      className="w-16 px-2 py-1 text-right rounded-lg text-xs font-extrabold tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100"
-                    />
-                    <span className="text-[11px] text-slate-500">%</span>
-                  </div>
+          {isMixed && (
+            <div className="rounded-xl p-3 bg-white/90 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex-1 space-y-1">
+                <div className="flex items-center justify-between text-xs font-bold tabular-nums">
+                  <span className="text-slate-600 dark:text-slate-300">打数比率</span>
+                  <span className="text-indigo-600 dark:text-indigo-300">
+                    東風 {customEastRatioPct}% / 東南 {100 - customEastRatioPct}%
+                  </span>
                 </div>
                 <input
                   type="range"
                   min={0}
-                  max={60}
-                  step={0.5}
-                  value={Math.min(60, customPct[i])}
-                  onChange={(e) => updateCustomPct(i, Number(e.target.value))}
+                  max={100}
+                  step={5}
+                  value={customEastRatioPct}
+                  onChange={(e) => setCustomEastRatioPct(Number(e.target.value))}
                   className="w-full accent-indigo-600 cursor-pointer"
+                  aria-label="東風比率"
                 />
-                <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums text-right">
-                  実効値 {(activeRates[i] * 100).toFixed(1)}%
-                </div>
               </div>
-            ))}
+
+              <div className="inline-flex bg-slate-200/80 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-300/60 dark:border-slate-700/60 shrink-0">
+                {(['東南', '東風'] as Rule[]).map((rl) => (
+                  <button
+                    key={rl}
+                    type="button"
+                    onClick={() => setCustomEditTarget(rl)}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                      customEditTarget === rl
+                        ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {rl}の着順を編集
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {RANK_LABELS.map((label, i) => {
+              const targetNorm =
+                activeCustomTarget === '東風'
+                  ? normalizeRates(activeProfile.eastRates)
+                  : normalizeRates(activeProfile.southRates);
+              return (
+                <div
+                  key={label}
+                  className="rounded-xl p-3 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/70 space-y-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className={`text-xs font-extrabold ${RANK_TEXT_CLASS[i]}`}>{label}率</span>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        value={activeCustomPct[i]}
+                        onChange={(e) => updateCustomPct(i, Number(e.target.value))}
+                        className="w-16 px-2 py-1 text-right rounded-lg text-xs font-extrabold tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100"
+                      />
+                      <span className="text-[11px] text-slate-500">%</span>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={60}
+                    step={0.5}
+                    value={Math.min(60, activeCustomPct[i])}
+                    onChange={(e) => updateCustomPct(i, Number(e.target.value))}
+                    className="w-full accent-indigo-600 cursor-pointer"
+                  />
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums text-right">
+                    実効値 {(targetNorm[i] * 100).toFixed(1)}%
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -1110,6 +1354,7 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
           </div>
         </div>
       </div>
+
       {/* ===== ③ 昇段・降段確率シミュレーション（厳密DP） ===== */}
       {dpResult && (
         <div className="rounded-2xl p-4 md:p-5 bg-white/95 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700/70 space-y-4">
@@ -1120,7 +1365,7 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
                 {currentDan} の昇段・降段確率シミュレーション
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                前提: {effectiveRoom}・{selectedRule} / 開始 {currentPoint}pt / 分布 [
+                前提: {effectiveRoom}・{activeModeLabel} / 開始 {currentPoint}pt / 合成分布 [
                 {activeRates.map((v) => `${(v * 100).toFixed(1)}%`).join(' - ')}]（平順{' '}
                 {activeAvgRank !== null ? activeAvgRank.toFixed(2) : '-'}）
               </p>
@@ -1274,19 +1519,38 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
             </ResponsiveContainer>
           </div>
           <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
-            ※ 現在の着順分布が各局独立に続く仮定での厳密な状態遷移計算です。実際の成績は卓レベルや好不調の波によって変動します。
+            ※ 現在の着順分布{isMixed ? '（および東風・東南の打数比率）' : ''}が各局独立に続く仮定での厳密な状態遷移計算です。実際の成績は卓レベルや好不調の波によって変動します。
           </p>
         </div>
       )}
-
       {/* ===== ④ 着順シナリオ電卓 ===== */}
-      {scenarioResult && boundary.rankDeltas && (
+      {scenarioResult && scenarioBoundary.rankDeltas && (
         <div className="rounded-2xl p-4 md:p-5 bg-white/95 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700/70 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-2">
-              <Calculator size={16} className="text-indigo-500 dark:text-indigo-400" />
-              もしここからこう打ったら？（着順シナリオ電卓）
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                <Calculator size={16} className="text-indigo-500 dark:text-indigo-400" />
+                もしここからこう打ったら？（着順シナリオ電卓）
+              </h3>
+              {isMixed && (
+                <div className="inline-flex bg-slate-200/80 dark:bg-slate-800/80 p-0.5 rounded-lg border border-slate-300/60 dark:border-slate-700/60">
+                  {(['東南', '東風'] as Rule[]).map((rl) => (
+                    <button
+                      key={rl}
+                      type="button"
+                      onClick={() => setScenarioRuleInMixed(rl)}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition-all ${
+                        scenarioRuleInMixed === rl
+                          ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {rl}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <div className="flex flex-wrap items-center gap-1.5">
               {[
                 { label: '+1トップ', counts: [1, 0, 0, 0] as RankCounts },
@@ -1322,7 +1586,7 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
                 <div className="flex items-center justify-between text-xs">
                   <span className={`font-extrabold ${RANK_TEXT_CLASS[i]}`}>{label}</span>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {formatSigned(boundary.rankDeltas![i], 0, 'pt')}
+                    {formatSigned(scenarioBoundary.rankDeltas![i], 0, 'pt')}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
@@ -1353,7 +1617,7 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
           <div className="rounded-xl p-3.5 bg-slate-50/90 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-3 gap-3 tabular-nums">
             <div>
               <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                合計（{scenarioResult.totalGames}戦・リセットなし換算）
+                合計（{effectiveScenarioRule} {scenarioResult.totalGames}戦・リセットなし換算）
               </div>
               <div className="mt-1 flex items-baseline gap-2">
                 <span
@@ -1408,7 +1672,7 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
       <div className="space-y-2.5">
         <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5 uppercase tracking-wider">
           <Layers size={14} className="text-indigo-500 dark:text-indigo-400" />
-          {effectiveRoom}・{selectedRule} 段位別ロードマップ（現在の分布を全段位に適用）
+          {effectiveRoom}・{activeModeLabel} 段位別ロードマップ（現在の分布を全段位に適用）
         </h3>
         <div className="rounded-2xl border border-slate-200 dark:border-slate-700/70 bg-white/95 dark:bg-slate-950/70 overflow-hidden">
           <div className="overflow-x-auto">
@@ -1454,7 +1718,14 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
                       </span>
                     </td>
                     <td className="px-3 py-2.5 text-center text-slate-600 dark:text-slate-300">
-                      {row.rankDeltas.map((d) => (d > 0 ? `+${d}` : String(d))).join(' / ')}
+                      {row.eastDeltas && row.southDeltas ? (
+                        <div className="space-y-0.5 text-[10.5px] leading-tight">
+                          <div>東: {row.eastDeltas.map((d) => (d > 0 ? `+${d}` : String(d))).join(' / ')}</div>
+                          <div>南: {row.southDeltas.map((d) => (d > 0 ? `+${d}` : String(d))).join(' / ')}</div>
+                        </div>
+                      ) : (
+                        row.rankDeltas.map((d) => (d > 0 ? `+${d}` : String(d))).join(' / ')
+                      )}
                     </td>
                     <td className="px-3 py-2.5 text-slate-500 dark:text-slate-400">
                       {row.initialPt} / {row.promotionPt}

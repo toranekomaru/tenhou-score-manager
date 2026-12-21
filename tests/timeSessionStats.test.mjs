@@ -39,3 +39,15 @@ test('buildHourlyStats & buildDailySessionStats: 時間帯・セッション分�
   assert.equal(sess.afterRankBuckets[2].count, 2);
   assert.equal(sess.afterRankBuckets[3].count, 1);
 });
+
+test('buildDayOfWeekStats: 東風・東南混合の曜日で重み付き安定段位(7.00)を算出', () => {
+  const recs = [
+    { gameIndex: 1, date: '2026-12-20T10:00', rank: 1, room: '鳳凰卓', rule: '東南', delta: 90, ratingDelta: 6 },
+    { gameIndex: 2, date: '2026-12-20T11:00', rank: 1, room: '鳳凰卓', rule: '東南', delta: 90, ratingDelta: 6 },
+    { gameIndex: 3, date: '2026-12-20T12:00', rank: 4, room: '鳳凰卓', rule: '東風', delta: -90, ratingDelta: -6 },
+    { gameIndex: 4, date: '2026-12-20T12:20', rank: 4, room: '鳳凰卓', rule: '東風', delta: -90, ratingDelta: -6 },
+  ];
+  const dow = mod.buildDayOfWeekStats(recs, 0);
+  const sun = dow.rows.find((r) => r.key === '0');
+  assert.equal(sun.stableDan, '7.00');
+});

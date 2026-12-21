@@ -43,3 +43,19 @@ test('computePinchVisibleCount: ピンチ拡大・縮小と上下限クランプ
   // 不正距離は初期値を安全に返す
   assert.equal(candle.computePinchVisibleCount(60, 0, 100, 6, 120), 60);
 });
+
+test('buildCandlesticks: 東風・東南混合の足でも重み付き安定段位(7.00)を算出', () => {
+  const raw = [
+    { date: '2026-05-27T18:00', rank: 1, finalScore: 0, rule: '東南', room: '鳳凰卓', startDan: '7段', rating: 2006 },
+    { date: '2026-05-27T18:40', rank: 1, finalScore: 0, rule: '東南', room: '鳳凰卓', startDan: '7段', rating: 2012 },
+    { date: '2026-05-27T19:20', rank: 4, finalScore: 0, rule: '東風', room: '鳳凰卓', startDan: '7段', rating: 2006 },
+    { date: '2026-05-27T19:40', rank: 4, finalScore: 0, rule: '東風', room: '鳳凰卓', startDan: '7段', rating: 2000 },
+  ];
+  const hist = calc.calculateHistory(raw, '7段', 1400, 2000);
+  const res = candle.buildCandlesticks(hist, {
+    metric: 'rating', timeframe: 'day', gamesPerCandle: 10,
+    ruleFilter: 'すべて', roomFilter: '全卓',
+    initialDan: '7段', initialPoint: 1400, initialRating: 2000,
+  });
+  assert.equal(res.candles[0].stableDan, '7.00');
+});

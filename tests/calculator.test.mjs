@@ -42,3 +42,31 @@ test('calcStableDanForRoomCounts: 鳳凰卓と特上卓の安定段位計算', (
   assert.equal(calc.calcStableDanForRoomCounts(1, 1, 1, '特上卓'), 5);
   assert.equal(calc.calcStableDanForRoomCounts(3, 2, 0, '鳳凰卓'), null);
 });
+
+test('accumulateWeightedStableDan / calcMixedStableDan: 東風1.0・東南1.5の重みを厳密考慮', () => {
+  // 鳳凰卓: 東南1位2回(+180pt) + 東風4位2回(-20*(D+2)pt) => 期待収支0は D=7.00段
+  const accA = { sdNum: 0, sdDen: 0 };
+  calc.accumulateWeightedStableDan(accA, '鳳凰卓', '東南', 1);
+  calc.accumulateWeightedStableDan(accA, '鳳凰卓', '東南', 1);
+  calc.accumulateWeightedStableDan(accA, '鳳凰卓', '東風', 4);
+  calc.accumulateWeightedStableDan(accA, '鳳凰卓', '東風', 4);
+  assert.equal(calc.computeStableDan(accA.sdNum, accA.sdDen), 7);
+
+  // 逆に 東風1位2回(+120pt) + 東南4位2回(-30*(D+2)pt) => 期待収支0は D=2.00段
+  const accB = { sdNum: 0, sdDen: 0 };
+  calc.accumulateWeightedStableDan(accB, '鳳凰卓', '東風', 1);
+  calc.accumulateWeightedStableDan(accB, '鳳凰卓', '東風', 1);
+  calc.accumulateWeightedStableDan(accB, '鳳凰卓', '東南', 4);
+  calc.accumulateWeightedStableDan(accB, '鳳凰卓', '東南', 4);
+  assert.equal(calc.computeStableDan(accB.sdNum, accB.sdDen), 2);
+
+  // calcMixedStableDan でも完全一致
+  assert.equal(
+    calc.calcMixedStableDan({ room: '鳳凰卓', eastRatio: 0.5, eastRates: [0, 0, 0, 1], southRates: [1, 0, 0, 0] }),
+    7
+  );
+  assert.equal(
+    calc.calcMixedStableDan({ room: '鳳凰卓', eastRatio: 0.5, eastRates: [1, 0, 0, 0], southRates: [0, 0, 0, 1] }),
+    2
+  );
+});

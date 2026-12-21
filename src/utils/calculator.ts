@@ -67,19 +67,6 @@ export interface StableDanAccumulator {
   sdDen: number;
 }
 
-export function accumulateStableDan(
-  acc: StableDanAccumulator,
-  room: Room,
-  rank: Rank
-): void {
-  if (rank === 1) acc.sdNum += room === '鳳凰卓' ? 6 : 5;
-  else if (rank === 2) acc.sdNum += room === '鳳凰卓' ? 3 : 2;
-  else if (rank === 4) {
-    acc.sdNum -= 2;
-    acc.sdDen += 1;
-  }
-}
-
 export function computeStableDan(sdNum: number, sdDen: number): number | null {
   return sdDen > 0 ? sdNum / sdDen : null;
 }
@@ -98,6 +85,51 @@ export function calcStableDanForRoomCounts(
   if (r4 <= 0) return null;
   const num = room === '鳳凰卓' ? 6 * r1 + 3 * r2 - 2 * r4 : 5 * r1 + 2 * r2 - 2 * r4;
   return num / r4;
+}
+
+/**
+ * 東風(重み2 = 1.0倍)・東南(重み3 = 1.5倍)および卓(鳳凰/特上)の配点差を考慮した安定段位加算。
+ * 期待Pt収支がちょうど0になる厳密な安定段位 D = sdNum / sdDen を算出する。
+ */
+export function accumulateWeightedStableDan(
+  acc: StableDanAccumulator,
+  room: Room,
+  rule: Rule,
+  rank: Rank
+): void {
+  const weight = rule === '東南' ? 3 : 2;
+  if (rank === 1) acc.sdNum += (room === '鳳凰卓' ? 6 : 5) * weight;
+  else if (rank === 2) acc.sdNum += (room === '鳳凰卓' ? 3 : 2) * weight;
+  else if (rank === 4) {
+    acc.sdNum -= 2 * weight;
+    acc.sdDen += weight;
+  }
+}
+
+/**
+ * 東風・東南の打数比率とそれぞれの着順率から、期待Pt=0となる厳密な混合安定段位を算出する。
+ */
+export function calcMixedStableDan(params: {
+  room: Room;
+  eastRatio: number;
+  eastRates: [number, number, number, number];
+  southRates: [number, number, number, number];
+}): number | null {
+  const { room, eastRates, southRates } = params;
+  const pE = Math.max(0, Math.min(1, Number.isFinite(params.eastRatio) ? params.eastRatio : 0));
+  const pS = 1 - pE;
+  const topCoef = room === '鳳凰卓' ? 6 : 5;
+  const secCoef = room === '鳳凰卓' ? 3 : 2;
+
+  const eastWeight = pE * 2;
+  const southWeight = pS * 3;
+  const den = eastWeight * eastRates[3] + southWeight * southRates[3];
+  if (den <= 1e-9) return null;
+
+  const num =
+    eastWeight * (topCoef * eastRates[0] + secCoef * eastRates[1] - 2 * eastRates[3]) +
+    southWeight * (topCoef * southRates[0] + secCoef * southRates[1] - 2 * southRates[3]);
+  return num / den;
 }
 
 export function calculateDanPoint(room: Room, rule: Rule, dan: Dan, rank: Rank): number {

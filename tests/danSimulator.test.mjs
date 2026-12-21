@@ -53,3 +53,42 @@ test('runDanDpSimulation & simulateScenario: 保存則と順序リセット', ()
   assert.equal(sc.worstOrder.dan, '7段');
   assert.equal(sc.worstOrder.point, 2675);
 });
+
+test('東風＋東南混合モード: 実績安定段位・期待Pt=0整合・混合DP保存則', () => {
+  // 鳳凰卓: 東南1位2回 + 東風4位2回 => 混合安定段位は厳密7.00段、7段での混合期待Ptはぴったり0
+  const recs = [
+    { date: '2026-05-01T10:00', rank: 1, finalScore: 0, rule: '東南', room: '鳳凰卓', startDan: '7段', rating: 2000, ratingDelta: 6 },
+    { date: '2026-05-01T11:00', rank: 1, finalScore: 0, rule: '東南', room: '鳳凰卓', startDan: '7段', rating: 2006, ratingDelta: 6 },
+    { date: '2026-05-01T12:00', rank: 4, finalScore: 0, rule: '東風', room: '鳳凰卓', startDan: '7段', rating: 2000, ratingDelta: -6 },
+    { date: '2026-05-01T12:30', rank: 4, finalScore: 0, rule: '東風', room: '鳳凰卓', startDan: '7段', rating: 1994, ratingDelta: -6 },
+  ];
+  assert.equal(sim.getDefaultSimRuleMode(recs, '鳳凰卓'), '混合');
+  const summary = sim.summarizeRecordsForSim(recs, '鳳凰卓', '混合', 'all', 'matched');
+  assert.equal(summary.eastCount, 2);
+  assert.equal(summary.southCount, 2);
+  assert.equal(summary.eastRatio, 0.5);
+  assert.equal(summary.stableDanNum, 7);
+
+  const profile = {
+    mode: '混合',
+    eastRatio: summary.eastRatio,
+    eastRates: summary.eastRates,
+    southRates: summary.southRates,
+  };
+  assert.equal(sim.calcStableDanFromProfile('鳳凰卓', profile), 7);
+  const be7 = sim.calcMixedBreakeven('鳳凰卓', '7段', profile);
+  assert.ok(Math.abs(be7.evPt) < 1e-9, '安定段位7.00段と7段期待Pt=0が厳密一致');
+
+  const dpMixed = sim.runDanDpSimulation({
+    dan: '7段',
+    point: 1400,
+    room: '鳳凰卓',
+    rule: '東南',
+    rates: summary.rates,
+    mixedProfile: profile,
+    maxGames: 1500,
+    chartMaxGames: 500,
+  });
+  assert.ok(Math.abs(dpMixed.promoteProb + dpMixed.demoteProb + dpMixed.stayProb - 1) < 1e-9);
+  assert.ok(dpMixed.promoteProb > 0.45 && dpMixed.promoteProb < 0.56);
+});

@@ -1,10 +1,28 @@
 import { Dan, GameRecord, Rank, Room, Rule } from '../types';
-import { applyDanProgress, calcStableDanForRoomCounts, danConfig, danOrder, rankPointTable } from './calculator';
+import {
+  accumulateWeightedStableDan,
+  applyDanProgress,
+  calcMixedStableDan,
+  calcStableDanForRoomCounts,
+  computeStableDan,
+  danConfig,
+  danOrder,
+  rankPointTable,
+} from './calculator';
 
 export type SimBasis = 'all' | 'recent100' | 'recent300' | 'recent500' | 'custom';
 export type SimScope = 'matched' | 'allTables';
+export type SimRuleMode = '混合' | Rule;
 export type RankRates = [number, number, number, number];
 export type RankCounts = [number, number, number, number];
+
+export interface MixedRateProfile {
+  mode: SimRuleMode;
+  /** 混合時の東風比率 (0〜1)。東南比率は 1 - eastRatio */
+  eastRatio: number;
+  eastRates: RankRates;
+  southRates: RankRates;
+}
 
 export interface GoalSettings {
   targetDan: Dan;
@@ -15,10 +33,20 @@ export interface GoalSettings {
 
 export interface SimStatsSummary {
   count: number;
+  eastCount: number;
+  southCount: number;
+  eastRatio: number;
   ranks: RankCounts;
   rates: RankRates;
+  eastRanks: RankCounts;
+  southRanks: RankCounts;
+  eastRates: RankRates;
+  southRates: RankRates;
   avgRank: number | null;
+  /** 東風(1.0倍)・東南(1.5倍)の重みを考慮した安定段位 */
   stableDanNum: number | null;
+  eastStableDanNum: number | null;
+  southStableDanNum: number | null;
   avgRDelta: number | null;
   totalRDelta: number;
   hasRecords: boolean;
@@ -54,6 +82,8 @@ export interface BoundaryInfo {
 export interface BreakevenInfo {
   evPt: number;
   evPer100: number;
+  evEast?: number;
+  evSouth?: number;
   /** 1〜3位比率を固定したときに EV=0 となるラス率上限 (0〜1)。計算不能なら null */
   maxLastRate: number | null;
   /** 2〜4位比率を固定したときに EV=0 となるトップ率下限 (0〜1)。到達不能なら null */
@@ -97,6 +127,8 @@ export interface RoadmapRow {
   initialPt: number;
   promotionPt: number;
   rankDeltas: [number, number, number, number];
+  eastDeltas?: [number, number, number, number];
+  southDeltas?: [number, number, number, number];
   evPt: number;
   maxLastRate: number | null;
   minTopRate: number | null;
@@ -139,7 +171,6 @@ export function getPrevDanSafe(dan: Dan): Dan | null {
 
 export function getAvailableRoomsForDan(dan: Dan): Room[] {
   const idx = danOrder.indexOf(dan);
-  // 4〜6段は鳳凰卓に参加できない
   return idx >= danOrder.indexOf('7段') ? ['鳳凰卓', '特上卓'] : ['特上卓'];
 }
 
@@ -163,6 +194,24 @@ export function getDefaultRoomAndRule(records: GameRecord[], currentDan: Dan): {
     }
   }
   return { room: canPhoenix ? '鳳凰卓' : '特上卓', rule: '東南' };
+}
+
+/**
+ * 選択卓の対局履歴に東風・東南の両方が含まれていれば '混合' を既定にし、
+ * 片方のみならそのルールを返す。
+ */
+export function getDefaultSimRuleMode(records: GameRecord[], room: Room): SimRuleMode {
+  let hasEast = false;
+  let hasSouth = false;
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i];
+    if (r.room !== room) continue;
+    if (r.rule === '東風') hasEast = true;
+    else if (r.rule === '東南') hasSouth = true;
+    if (hasEast && hasSouth) return '混合';
+  }
+  if (hasEast) return '東風';
+  return '東南';
 }
 
 export function getDefaultGoalSettings(currentDan: Dan, currentRating: number): GoalSettings {
@@ -225,17 +274,38 @@ export function calcStableDanByRoom(ranks: RankCounts, room: Room): number | nul
   return calcStableDanForRoomCounts(ranks[0], ranks[1], ranks[3], room);
 }
 
+export function calcStableDanFromProfile(room: Room, profile: MixedRateProfile): number | null {
+  if (profile.mode === '東風') {
+    const e = normalizeRates(profile.eastRates);
+    return calcMixedStableDan({ room, eastRatio: 1, eastRates: e, southRates: e });
+  }
+  if (profile.mode === '東南') {
+    const s = normalizeRates(profile.southRates);
+    return calcMixedStableDan({ room, eastRatio: 0, eastRates: s, southRates: s });
+  }
+  return calcMixedStableDan({
+    room,
+    eastRatio: profile.eastRatio,
+    eastRates: normalizeRates(profile.eastRates),
+    southRates: normalizeRates(profile.southRates),
+  });
+}
+
 export function summarizeRecordsForSim(
   records: GameRecord[],
   room: Room,
-  rule: Rule,
+  ruleMode: SimRuleMode,
   basis: Exclude<SimBasis, 'custom'>,
   scope: SimScope
 ): SimStatsSummary {
   const scoped =
     scope === 'matched'
-      ? records.filter((r) => r.room === room && r.rule === rule)
-      : records;
+      ? ruleMode === '混合'
+        ? records.filter((r) => r.room === room)
+        : records.filter((r) => r.room === room && r.rule === ruleMode)
+      : ruleMode === '混合'
+      ? records
+      : records.filter((r) => r.rule === ruleMode);
 
   let subset = scoped;
   if (basis === 'recent100') subset = scoped.slice(-100);
@@ -246,10 +316,19 @@ export function summarizeRecordsForSim(
   if (count === 0) {
     return {
       count: 0,
+      eastCount: 0,
+      southCount: 0,
+      eastRatio: ruleMode === '東風' ? 1 : ruleMode === '東南' ? 0 : 0.5,
       ranks: [0, 0, 0, 0],
       rates: [0.25, 0.25, 0.25, 0.25],
+      eastRanks: [0, 0, 0, 0],
+      southRanks: [0, 0, 0, 0],
+      eastRates: [0.25, 0.25, 0.25, 0.25],
+      southRates: [0.25, 0.25, 0.25, 0.25],
       avgRank: null,
       stableDanNum: null,
+      eastStableDanNum: null,
+      southStableDanNum: null,
       avgRDelta: null,
       totalRDelta: 0,
       hasRecords: false,
@@ -257,24 +336,57 @@ export function summarizeRecordsForSim(
   }
 
   const ranks: RankCounts = [0, 0, 0, 0];
+  const eastRanks: RankCounts = [0, 0, 0, 0];
+  const southRanks: RankCounts = [0, 0, 0, 0];
+  const weightedAcc = { sdNum: 0, sdDen: 0 };
+  let eastCount = 0;
+  let southCount = 0;
   let rankSum = 0;
   let totalRDelta = 0;
+
   for (let i = 0; i < count; i++) {
     const r = subset[i];
     if (r.rank >= 1 && r.rank <= 4) {
       ranks[r.rank - 1] += 1;
       rankSum += r.rank;
+      if (r.rule === '東風') {
+        eastCount += 1;
+        eastRanks[r.rank - 1] += 1;
+      } else {
+        southCount += 1;
+        southRanks[r.rank - 1] += 1;
+      }
+      // 選択中の卓における東風(1.0倍)・東南(1.5倍)それぞれの重みで安定段位を加算
+      accumulateWeightedStableDan(weightedAcc, room, r.rule, r.rank);
     }
     totalRDelta += r.ratingDelta ?? 0;
   }
+
   const roundedTotalR = Math.round(totalRDelta);
+  const eastRates: RankRates =
+    eastCount > 0
+      ? [eastRanks[0] / eastCount, eastRanks[1] / eastCount, eastRanks[2] / eastCount, eastRanks[3] / eastCount]
+      : [0.25, 0.25, 0.25, 0.25];
+  const southRates: RankRates =
+    southCount > 0
+      ? [southRanks[0] / southCount, southRanks[1] / southCount, southRanks[2] / southCount, southRanks[3] / southCount]
+      : [0.25, 0.25, 0.25, 0.25];
 
   return {
     count,
+    eastCount,
+    southCount,
+    eastRatio: eastCount / count,
     ranks,
     rates: [ranks[0] / count, ranks[1] / count, ranks[2] / count, ranks[3] / count],
+    eastRanks,
+    southRanks,
+    eastRates,
+    southRates,
     avgRank: rankSum / count,
-    stableDanNum: calcStableDanByRoom(ranks, room),
+    stableDanNum: computeStableDan(weightedAcc.sdNum, weightedAcc.sdDen),
+    eastStableDanNum: eastCount > 0 ? calcStableDanByRoom(eastRanks, room) : null,
+    southStableDanNum: southCount > 0 ? calcStableDanByRoom(southRanks, room) : null,
     avgRDelta: roundedTotalR / count,
     totalRDelta: roundedTotalR,
     hasRecords: true,
@@ -287,7 +399,6 @@ export function normalizeRates(rates: RankRates): RankRates {
   if (sum <= 0) return [0.25, 0.25, 0.25, 0.25];
   return [clamped[0] / sum, clamped[1] / sum, clamped[2] / sum, clamped[3] / sum];
 }
-
 export function calcBoundaryInfo(dan: Dan, point: number, room: Room, rule: Rule): BoundaryInfo {
   const config = danConfig[dan];
   const initialPt = config.initial;
@@ -329,7 +440,6 @@ export function calcBoundaryInfo(dan: Dan, point: number, room: Room, rule: Rule
     }
     if (!isMinDan && d4 < 0) {
       const loss = Math.abs(d4);
-      // point - k * loss < 0  <=>  k * loss > point  <=>  k = floor(point / loss) + 1
       lastToDemote = Math.floor(Math.max(0, point) / loss) + 1;
       survivableLasts = Math.max(0, lastToDemote - 1);
       isDemoteNextLast = point + d4 < 0;
@@ -368,7 +478,6 @@ export function calcBreakeven(room: Room, rule: Rule, dan: Dan, rates: RankRates
   const r = normalizeRates(rates);
   const evPt = r[0] * deltas[0] + r[1] * deltas[1] + r[2] * deltas[2] + r[3] * deltas[3];
 
-  // ① 1〜3位の比率を保ったまま EV = 0 となる許容ラス率上限
   let maxLastRate: number | null = null;
   const nonLastSum = r[0] + r[1] + r[2];
   if (nonLastSum > 1e-9 && deltas[3] < 0) {
@@ -383,7 +492,6 @@ export function calcBreakeven(room: Room, rule: Rule, dan: Dan, rates: RankRates
     }
   }
 
-  // ② 2〜4位の比率を保ったまま EV = 0 となる必要トップ率下限
   let minTopRate: number | null = null;
   const nonTopSum = r[1] + r[2] + r[3];
   if (nonTopSum > 1e-9 && deltas[0] > 0) {
@@ -408,7 +516,82 @@ export function calcBreakeven(room: Room, rule: Rule, dan: Dan, rates: RankRates
 }
 
 /**
+ * 東風・東南混合（または単一ルール）の期待Ptおよび EV=0 均衡ラインを厳密計算する
+ */
+export function calcMixedBreakeven(
+  room: Room,
+  dan: Dan,
+  profile: MixedRateProfile
+): BreakevenInfo | null {
+  if (profile.mode === '東風') {
+    return calcBreakeven(room, '東風', dan, profile.eastRates);
+  }
+  if (profile.mode === '東南') {
+    return calcBreakeven(room, '東南', dan, profile.southRates);
+  }
+
+  const dE = getRankDeltas(room, '東風', dan);
+  const dS = getRankDeltas(room, '東南', dan);
+  if (!dE || !dS) return null;
+
+  const pE = Math.max(0, Math.min(1, Number.isFinite(profile.eastRatio) ? profile.eastRatio : 0.5));
+  const pS = 1 - pE;
+  const e = normalizeRates(profile.eastRates);
+  const s = normalizeRates(profile.southRates);
+
+  const evEast = e[0] * dE[0] + e[1] * dE[1] + e[2] * dE[2] + e[3] * dE[3];
+  const evSouth = s[0] * dS[0] + s[1] * dS[1] + s[2] * dS[2] + s[3] * dS[3];
+  const evPt = pE * evEast + pS * evSouth;
+
+  const effTop = pE * e[0] + pS * s[0];
+  const effLast = pE * e[3] + pS * s[3];
+  const nonLastSum = 1 - effLast;
+  const nonTopSum = 1 - effTop;
+
+  let maxLastRate: number | null = null;
+  if (nonLastSum > 1e-9) {
+    const nonLastTotal =
+      pE * (e[0] * dE[0] + e[1] * dE[1] + e[2] * dE[2]) +
+      pS * (s[0] * dS[0] + s[1] * dS[1] + s[2] * dS[2]);
+    const nonLastEv = nonLastTotal / nonLastSum;
+    const avgLastDelta =
+      effLast > 1e-9 ? (pE * e[3] * dE[3] + pS * s[3] * dS[3]) / effLast : pE * dE[3] + pS * dS[3];
+    if (avgLastDelta < 0) {
+      maxLastRate = nonLastEv <= 0 ? 0 : Math.max(0, Math.min(1, nonLastEv / (nonLastEv - avgLastDelta)));
+    }
+  }
+
+  let minTopRate: number | null = null;
+  if (nonTopSum > 1e-9) {
+    const nonTopTotal =
+      pE * (e[1] * dE[1] + e[2] * dE[2] + e[3] * dE[3]) +
+      pS * (s[1] * dS[1] + s[2] * dS[2] + s[3] * dS[3]);
+    const nonTopEv = nonTopTotal / nonTopSum;
+    const avgTopDelta =
+      effTop > 1e-9 ? (pE * e[0] * dE[0] + pS * s[0] * dS[0]) / effTop : pE * dE[0] + pS * dS[0];
+    if (avgTopDelta > 0) {
+      if (nonTopEv >= 0) {
+        minTopRate = 0;
+      } else {
+        const needed = -nonTopEv / (avgTopDelta - nonTopEv);
+        minTopRate = needed <= 1 ? Math.max(0, needed) : null;
+      }
+    }
+  }
+
+  return {
+    evPt,
+    evPer100: evPt * 100,
+    evEast,
+    evSouth,
+    maxLastRate,
+    minTopRate,
+  };
+}
+
+/**
  * 1段位内のポイント推移を厳密なマルコフ連鎖（状態分布の時間発展DP）で計算
+ * - mixedProfile.mode === '混合' の場合は、東風4遷移＋東南4遷移の計最大8遷移で厳密計算
  * - 4段は 0pt 下限ストップ（降段なし）
  * - 10段は 4000pt 到達（天鳳位到達）を昇段吸収状態として扱う
  */
@@ -418,18 +601,45 @@ export function runDanDpSimulation(params: {
   room: Room;
   rule: Rule;
   rates: RankRates;
+  mixedProfile?: MixedRateProfile;
   maxGames?: number;
   chartMaxGames?: number;
 }): DpSimulationResult | null {
-  const { dan, point, room, rule, maxGames = 1500, chartMaxGames = 500 } = params;
-  const deltas = getRankDeltas(room, rule, dan);
-  if (!deltas) return null;
+  const { dan, point, room, rule, mixedProfile, maxGames = 1500, chartMaxGames = 500 } = params;
+  const isMixed = mixedProfile?.mode === '混合';
 
-  const r = normalizeRates(params.rates);
+  const rawTransitions: Array<{ delta: number; prob: number }> = [];
+  if (isMixed && mixedProfile) {
+    const dE = getRankDeltas(room, '東風', dan);
+    const dS = getRankDeltas(room, '東南', dan);
+    if (!dE || !dS) return null;
+    const pE = Math.max(0, Math.min(1, Number.isFinite(mixedProfile.eastRatio) ? mixedProfile.eastRatio : 0.5));
+    const pS = 1 - pE;
+    const e = normalizeRates(mixedProfile.eastRates);
+    const s = normalizeRates(mixedProfile.southRates);
+    for (let i = 0; i < 4; i++) {
+      if (pE * e[i] > 0) rawTransitions.push({ delta: dE[i], prob: pE * e[i] });
+      if (pS * s[i] > 0) rawTransitions.push({ delta: dS[i], prob: pS * s[i] });
+    }
+  } else {
+    const effectiveRule: Rule = mixedProfile && mixedProfile.mode !== '混合' ? mixedProfile.mode : rule;
+    const deltas = getRankDeltas(room, effectiveRule, dan);
+    if (!deltas) return null;
+    const srcRates =
+      mixedProfile && mixedProfile.mode === '東風'
+        ? mixedProfile.eastRates
+        : mixedProfile && mixedProfile.mode === '東南'
+        ? mixedProfile.southRates
+        : params.rates;
+    const r = normalizeRates(srcRates);
+    for (let i = 0; i < 4; i++) {
+      if (r[i] > 0) rawTransitions.push({ delta: deltas[i], prob: r[i] });
+    }
+  }
+
   const promotionPt = danConfig[dan].promotion;
   const isMinDan = dan === '4段';
 
-  // すでに昇段ライン以上にある場合
   if (point >= promotionPt) {
     const checkpoints = [50, 100, 200, 300, 500, 1000]
       .filter((g) => g <= maxGames)
@@ -456,17 +666,19 @@ export function runDanDpSimulation(params: {
   const allMultipleOf5 =
     Math.round(point) % 5 === 0 &&
     promotionPt % 5 === 0 &&
-    deltas.every((d) => d % 5 === 0);
+    rawTransitions.every((t) => t.delta % 5 === 0);
   const step = allMultipleOf5 ? 5 : 1;
   const numStates = Math.floor(promotionPt / step);
   const startPt = Math.max(0, Math.min(promotionPt - 1, Math.round(point)));
   const startIdx = Math.floor(startPt / step);
-  const stepDeltas = deltas.map((d) => Math.round(d / step)) as [number, number, number, number];
 
-  const transitions: Array<{ shift: number; prob: number }> = [];
-  for (let i = 0; i < 4; i++) {
-    if (r[i] > 0) transitions.push({ shift: stepDeltas[i], prob: r[i] });
+  // 同一シフト幅（例: 3位 0pt の東風・東南）を集約して高速化
+  const shiftMap = new Map<number, number>();
+  for (const t of rawTransitions) {
+    const sh = Math.round(t.delta / step);
+    shiftMap.set(sh, (shiftMap.get(sh) ?? 0) + t.prob);
   }
+  const transitions = Array.from(shiftMap.entries()).map(([shift, prob]) => ({ shift, prob }));
 
   let cur = new Float64Array(numStates);
   let nxt = new Float64Array(numStates);
@@ -612,9 +824,11 @@ export function buildRoadmap(params: {
   room: Room;
   rule: Rule;
   rates: RankRates;
+  mixedProfile?: MixedRateProfile;
 }): RoadmapSummary {
-  const { currentDan, currentPoint, targetDan, room, rule } = params;
+  const { currentDan, currentPoint, targetDan, room, rule, mixedProfile } = params;
   const rates = normalizeRates(params.rates);
+  const isMixed = mixedProfile?.mode === '混合';
   const currentIdx = danOrder.indexOf(currentDan);
   const targetIdx = danOrder.indexOf(targetDan);
 
@@ -626,10 +840,16 @@ export function buildRoadmap(params: {
 
   for (let i = 0; i < danOrder.length; i++) {
     const dan = danOrder[i];
-    const rankDeltas = getRankDeltas(room, rule, dan);
+    const eastDeltas = getRankDeltas(room, '東風', dan);
+    const southDeltas = getRankDeltas(room, '東南', dan);
+    const effectiveRule: Rule = mixedProfile && mixedProfile.mode !== '混合' ? mixedProfile.mode : rule;
+    const rankDeltas = effectiveRule === '東風' ? eastDeltas : southDeltas;
     if (!rankDeltas) continue;
 
-    const be = calcBreakeven(room, rule, dan, rates);
+    const be =
+      isMixed && mixedProfile
+        ? calcMixedBreakeven(room, dan, mixedProfile)
+        : calcBreakeven(room, effectiveRule, dan, rates);
     if (!be) continue;
 
     const cfg = danConfig[dan];
@@ -661,6 +881,7 @@ export function buildRoadmap(params: {
       initialPt: cfg.initial,
       promotionPt: cfg.promotion,
       rankDeltas,
+      ...(isMixed && eastDeltas && southDeltas ? { eastDeltas, southDeltas } : {}),
       evPt: be.evPt,
       maxLastRate: be.maxLastRate,
       minTopRate: be.minTopRate,
