@@ -28,6 +28,7 @@ import {
   CheckCircle2,
   ArrowRight,
   Layers,
+  Lock,
 } from 'lucide-react';
 import { Dan, GameRecord, Room, Rule, Settings } from '../types';
 import { danConfig, danOrder } from '../utils/calculator';
@@ -56,6 +57,7 @@ import {
   buildRoadmap,
   simulateScenario,
 } from '../utils/danSimulator';
+import DanProbHistoryChart from './DanProbHistoryChart';
 
 interface Props {
   records: GameRecord[];
@@ -579,9 +581,11 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
                   key={rm}
                   type="button"
                   disabled={disabled}
-                  onClick={() => setSelectedRoom(rm)}
-                  title={disabled ? '鳳凰卓は7段以上から参加できます' : undefined}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                  onClick={() => {
+                    if (!disabled) setSelectedRoom(rm);
+                  }}
+                  title={disabled ? '鳳凰卓は7段以上から選択できます（6段以下は参加できません）' : undefined}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all inline-flex items-center gap-1 ${
                     effectiveRoom === rm
                       ? rm === '鳳凰卓'
                         ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-purple-300 shadow-sm'
@@ -591,7 +595,8 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
-                  {rm}
+                  {disabled && <Lock size={11} className="shrink-0 opacity-80" />}
+                  <span>{rm}</span>
                 </button>
               );
             })}
@@ -1523,7 +1528,20 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
           </p>
         </div>
       )}
-      {/* ===== ④ 着順シナリオ電卓 ===== */}
+      {/* ===== ④ 昇段・降段確率の履歴推移 ===== */}
+      <DanProbHistoryChart
+        records={records}
+        initialDan={settings.currentDan}
+        initialPoint={settings.currentPoint}
+        selectedRoom={effectiveRoom}
+        canPhoenix={canPhoenix}
+        ruleMode={selectedRuleMode}
+        scope={scope}
+        fixedProfile={activeProfile}
+        fixedSampleCount={basis === 'custom' ? 0 : recordStats.count}
+        isCustomBasis={basis === 'custom'}
+      />
+      {/* ===== ⑤ 着順シナリオ電卓 ===== */}
       {scenarioResult && scenarioBoundary.rankDeltas && (
         <div className="rounded-2xl p-4 md:p-5 bg-white/95 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700/70 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1668,7 +1686,7 @@ const DanSimulator = React.memo(function DanSimulator({ records, settings }: Pro
         </div>
       )}
 
-      {/* ===== ⑤ 段位別ロードマップ ===== */}
+      {/* ===== ⑥ 段位別ロードマップ ===== */}
       <div className="space-y-2.5">
         <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5 uppercase tracking-wider">
           <Layers size={14} className="text-indigo-500 dark:text-indigo-400" />

@@ -13,6 +13,7 @@ import { danOrder, sortRecordsChronologically } from './calculator';
 import {
   addSkippedKeys,
   clearSkippedKeys,
+  isValidRecordDate,
   loadSkippedKeys,
   normalizeDateKey,
 } from './importDedupe';
@@ -21,6 +22,22 @@ import { GOAL_STORAGE_KEY, GoalSettings, saveGoalSettings } from './danSimulator
 export const BACKUP_FORMAT = 'tenhou-score-manager-backup' as const;
 export const BACKUP_SCHEMA_VERSION = 1 as const;
 export const LAST_BACKUP_AT_KEY = 'tenhou_last_backup_at';
+export const MAX_BACKUP_FILE_BYTES = 20 * 1024 * 1024;
+export const MAX_BACKUP_RECORD_COUNT = 100_000;
+
+const MAX_LOG_ID_LENGTH = 128;
+const MAX_MEMO_LENGTH = 2000;
+const MAX_SKIPPED_KEY_LENGTH = 256;
+const FORBIDDEN_PLAYER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function stripControlChars(str: string): string {
+  let out = '';
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) out += str[i];
+  }
+  return out;
+}
 
 const PLAYER_STORAGE_KEY = 'tenhou_sync_player';
 const FUZZY_WINDOW_STORAGE_KEY = 'tenhou_import_fuzzy_minutes';
@@ -93,7 +110,7 @@ export function sanitizeGameRecord(raw: unknown): StoredGameRecord | null {
   const obj = raw as Record<string, unknown>;
 
   const date = typeof obj.date === 'string' ? obj.date.trim() : '';
-  if (!date) return null;
+  if (!isValidRecordDate(date)) return null;
 
   const rankNum = Number(obj.rank);
   if (!Number.isInteger(rankNum) || rankNum < 1 || rankNum > 4) return null;
@@ -135,8 +152,11 @@ export function sanitizeGameRecord(raw: unknown): StoredGameRecord | null {
     if (Number.isFinite(rb)) rec.ratingBefore = Math.max(0, Math.min(3000, Math.round(rb)));
   }
 
-  if (typeof obj.logId === 'string' && obj.logId.trim() !== '') {
-    rec.logId = obj.logId.trim();
+  if (typeof obj.logId === 'string') {
+    const cleanedLogId = stripControlChars(obj.logId).trim().slice(0, MAX_LOG_ID_LENGTH);
+    if (cleanedLogId !== '') {
+      rec.logId = cleanedLogId;
+    }
   }
 
   if (
@@ -153,8 +173,11 @@ export function sanitizeGameRecord(raw: unknown): StoredGameRecord | null {
     }
   }
 
-  if (typeof obj.memo === 'string' && obj.memo.length > 0) {
-    rec.memo = obj.memo;
+  if (typeof obj.memo === 'string') {
+    const cleanedMemo = obj.memo.split('\0').join('').slice(0, MAX_MEMO_LENGTH);
+    if (cleanedMemo.length > 0) {
+      rec.memo = cleanedMemo;
+    }
   }
 
   return rec;
@@ -231,8 +254,11 @@ function sanitizePreferences(raw: unknown): BackupPreferences {
   if (!raw || typeof raw !== 'object') return {};
   const obj = raw as Record<string, unknown>;
   const prefs: BackupPreferences = {};
-  if (typeof obj.syncPlayer === 'string' && obj.syncPlayer.trim().length <= 32) {
-    prefs.syncPlayer = obj.syncPlayer.trim();
+  if (typeof obj.syncPlayer === 'string') {
+    const cleanedPlayer = stripControlChars(obj.syncPlayer).trim();
+    if (cleanedPlayer.length > 0 && cleanedPlayer.length <= 32 && !FORBIDDEN_PLAYER_KEYS.has(cleanedPlayer)) {
+      prefs.syncPlayer = cleanedPlayer;
+    }
   }
   if (obj.fuzzyMinutes !== undefined) {
     const fm = Number(obj.fuzzyMinutes);
@@ -347,6 +373,13 @@ export function downloadBackupFile(snapshot: TenhouBackupFile): string {
 }
 
 export function parseBackupJson(text: string): ParseBackupResult {
+  if (typeof text !== 'string' || text.length > MAX_BACKUP_FILE_BYTES) {
+    return {
+      ok: false,
+      error: 'バックアップファイルのサイズが大きすぎます（上限 20MB）。',
+    };
+  }
+
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -382,6 +415,13 @@ export function parseBackupJson(text: string): ParseBackupResult {
     };
   }
 
+  if (obj.gameRecords.length > MAX_BACKUP_RECORD_COUNT) {
+    return {
+      ok: false,
+      error: `対局データの件数が上限（${MAX_BACKUP_RECORD_COUNT.toLocaleString()}件）を超えています。`,
+    };
+  }
+
   const schemaVersion = typeof obj.schemaVersion === 'number' ? obj.schemaVersion : 1;
   if (schemaVersion > BACKUP_SCHEMA_VERSION) {
     return {
@@ -414,8 +454,11 @@ export function parseBackupJson(text: string): ParseBackupResult {
   const skippedKeySet = new Set<string>();
   if (Array.isArray(obj.skippedKeys)) {
     for (const k of obj.skippedKeys) {
-      if (typeof k === 'string' && k.trim() !== '') {
-        skippedKeySet.add(k.trim());
+      if (typeof k === 'string') {
+        const cleaned = stripControlChars(k).trim().slice(0, MAX_SKIPPED_KEY_LENGTH);
+        if (cleaned !== '') {
+          skippedKeySet.add(cleaned);
+        }
       }
     }
   }

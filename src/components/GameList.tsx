@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { Dan, GameRecord, Rank, Room, Rule } from '../types';
 import { db } from '../db/db';
+import { isValidRoomForDan, resolveRoomForDan } from '../utils/calculator';
 import {
   DanFilter,
   PeriodPreset,
@@ -25,6 +26,7 @@ import {
   AlertTriangle,
   LayoutGrid,
   Table2,
+  Lock,
 } from 'lucide-react';
 
 interface Props {
@@ -117,17 +119,19 @@ const GameRow = React.memo(function GameRow({
   const [draftRating, setDraftRating] = useState('');
   const ratingInputRef = useRef<HTMLInputElement>(null);
 
+  const canPhoenix = isValidRoomForDan('鳳凰卓', r.startDan);
+
   useEffect(() => {
     if (isEditing) {
       setDraftDate(toDatetimeLocalValue(r.date));
-      setDraftTable(toTableCode(r.room, r.rule));
+      setDraftTable(toTableCode(resolveRoomForDan(r.room, r.startDan), r.rule));
       setDraftRank(r.rank);
       setDraftRating(
         r.rating !== undefined && Number.isFinite(r.rating) ? String(Math.round(r.rating)) : ''
       );
       setTimeout(() => ratingInputRef.current?.focus(), 0);
     }
-  }, [isEditing, r.date, r.room, r.rule, r.rank, r.rating]);
+  }, [isEditing, r.date, r.room, r.rule, r.rank, r.rating, r.startDan]);
 
   const tableLabel = toTableCode(r.room, r.rule);
   const tableBadgeClass =
@@ -156,7 +160,8 @@ const GameRow = React.memo(function GameRow({
 
   const commitEdit = () => {
     if (!isDraftValid || r.id === undefined) return;
-    const { room, rule } = fromTableCode(draftTable);
+    const { room: parsedRoom, rule } = fromTableCode(draftTable);
+    const room = resolveRoomForDan(parsedRoom, r.startDan);
     onSaveEdit(r.id, {
       date: draftDate,
       room,
@@ -193,12 +198,21 @@ const GameRow = React.memo(function GameRow({
         <td className="px-2 py-2 text-center">
           <select
             value={draftTable}
-            onChange={(e) => setDraftTable(e.target.value as TableCode)}
+            onChange={(e) => {
+              const next = e.target.value as TableCode;
+              if (!canPhoenix && fromTableCode(next).room === '鳳凰卓') return;
+              setDraftTable(next);
+            }}
             aria-label="卓"
+            title={!canPhoenix ? `${r.startDan}の対局のため鳳凰卓は選択できません` : undefined}
             className="px-1.5 py-1 rounded-lg text-xs font-bold bg-white dark:bg-slate-800 border border-indigo-400/70 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
           >
-            <option value="鳳東">鳳東</option>
-            <option value="鳳南">鳳南</option>
+            <option value="鳳東" disabled={!canPhoenix}>
+              {canPhoenix ? '鳳東' : '鳳東 (7段〜)'}
+            </option>
+            <option value="鳳南" disabled={!canPhoenix}>
+              {canPhoenix ? '鳳南' : '鳳南 (7段〜)'}
+            </option>
             <option value="特東">特東</option>
             <option value="特南">特南</option>
           </select>
@@ -365,16 +379,18 @@ const GameCard = React.memo(function GameCard({
   const [draftRank, setDraftRank] = useState<Rank>(1);
   const [draftRating, setDraftRating] = useState('');
 
+  const canPhoenix = isValidRoomForDan('鳳凰卓', r.startDan);
+
   useEffect(() => {
     if (isEditing) {
       setDraftDate(toDatetimeLocalValue(r.date));
-      setDraftTable(toTableCode(r.room, r.rule));
+      setDraftTable(toTableCode(resolveRoomForDan(r.room, r.startDan), r.rule));
       setDraftRank(r.rank);
       setDraftRating(
         r.rating !== undefined && Number.isFinite(r.rating) ? String(Math.round(r.rating)) : ''
       );
     }
-  }, [isEditing, r.date, r.room, r.rule, r.rank, r.rating]);
+  }, [isEditing, r.date, r.room, r.rule, r.rank, r.rating, r.startDan]);
 
   const formattedDate = useMemo(() => {
     const normalized = r.date.includes(' ') ? r.date.replace(' ', 'T') : r.date;
@@ -403,7 +419,8 @@ const GameCard = React.memo(function GameCard({
 
   const commitEdit = () => {
     if (!isDraftValid || r.id === undefined) return;
-    const { room, rule } = fromTableCode(draftTable);
+    const { room: parsedRoom, rule } = fromTableCode(draftTable);
+    const room = resolveRoomForDan(parsedRoom, r.startDan);
     onSaveEdit(r.id, {
       date: draftDate,
       room,
@@ -442,22 +459,39 @@ const GameCard = React.memo(function GameCard({
           </div>
 
           <div>
-            <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 mb-1">卓</label>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">卓</label>
+              {!canPhoenix && (
+                <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500">
+                  {r.startDan}のため鳳凰卓は選択不可
+                </span>
+              )}
+            </div>
             <div className="grid grid-cols-4 gap-1.5">
-              {(['鳳東', '鳳南', '特東', '特南'] as TableCode[]).map((code) => (
-                <button
-                  key={code}
-                  type="button"
-                  onClick={() => setDraftTable(code)}
-                  className={`h-9 rounded-lg text-xs font-extrabold border transition-all ${
-                    draftTable === code
-                      ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
-                      : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {code}
-                </button>
-              ))}
+              {(['鳳東', '鳳南', '特東', '特南'] as TableCode[]).map((code) => {
+                const isDisabled = fromTableCode(code).room === '鳳凰卓' && !canPhoenix;
+                return (
+                  <button
+                    key={code}
+                    type="button"
+                    disabled={isDisabled}
+                    onClick={() => {
+                      if (!isDisabled) setDraftTable(code);
+                    }}
+                    title={isDisabled ? '鳳凰卓は7段以上から選択できます（6段以下は参加できません）' : undefined}
+                    className={`h-9 rounded-lg text-xs font-extrabold border transition-all inline-flex items-center justify-center gap-1 ${
+                      draftTable === code
+                        ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
+                        : isDisabled
+                        ? 'bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-400/70 dark:text-slate-600 cursor-not-allowed'
+                        : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {isDisabled && <Lock size={11} className="shrink-0 opacity-80" />}
+                    <span>{code}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
 import { Settings as SettingsType, Dan } from '../types';
@@ -18,6 +18,7 @@ import {
 import { calculateHistory, danOrder, sortRecordsChronologically } from '../utils/calculator';
 import { clearSkippedKeys, loadSkippedKeys } from '../utils/importDedupe';
 import {
+  MAX_BACKUP_FILE_BYTES,
   ParsedBackupData,
   RestoreMode,
   exportCurrentBackup,
@@ -78,7 +79,9 @@ export default function SettingsPanel({ settings }: Props) {
   const recordCount = useLiveQuery(() => db.gameRecords.count(), [], 0);
 
   // 復元など外部から db.settings が更新された場合にフォームへ再同期
-  useEffect(() => {
+  const [prevSettings, setPrevSettings] = useState(settings);
+  if (settings !== prevSettings) {
+    setPrevSettings(settings);
     setDan(settings.currentDan);
     setPoint(settings.currentPoint);
     setRating(Math.round(settings.currentRating));
@@ -86,7 +89,7 @@ export default function SettingsPanel({ settings }: Props) {
     setDelta2(Math.round(settings.ratingDeltas?.[2] ?? 2));
     setDelta3(Math.round(settings.ratingDeltas?.[3] ?? -2));
     setDelta4(Math.round(settings.ratingDeltas?.[4] ?? -6));
-  }, [settings]);
+  }
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -154,6 +157,11 @@ export default function SettingsPanel({ settings }: Props) {
     setBackupErr('');
     setBackupMsg('');
     setSelectedFileName(file.name);
+    if (file.size > MAX_BACKUP_FILE_BYTES) {
+      setParsedBackup(null);
+      setBackupErr('バックアップファイルのサイズが大きすぎます（上限 20MB）。');
+      return;
+    }
     try {
       const text = await file.text();
       const result = parseBackupJson(text);

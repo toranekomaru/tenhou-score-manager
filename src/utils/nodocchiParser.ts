@@ -19,6 +19,13 @@ export const KANJI_DAN_MAP: Record<string, Dan> = {
   '10段': '10段',
 };
 
+export function resolveKanjiDan(raw: unknown): Dan | null {
+  if (typeof raw !== 'string') return null;
+  return Object.prototype.hasOwnProperty.call(KANJI_DAN_MAP, raw)
+    ? KANJI_DAN_MAP[raw]
+    : null;
+}
+
 export const NODOCCHI_LOG_REGEX =
   /^(\d)位\s+(?:\d+分\s+)?(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+([三四]?)([般上特鳳])([東南])[^\s]*\s+([一二三四五六七八九十\d]+段)(\d+)pt(?:([+-]?\d+)pt)?\s+(?:R(\d+)\s+)?/;
 
@@ -129,7 +136,7 @@ export function parseNodocchiText(
       return;
     }
 
-    const startDan = KANJI_DAN_MAP[danRaw];
+    const startDan = resolveKanjiDan(danRaw);
     if (!startDan) {
       skippedUnsupportedRoom += 1;
       return;

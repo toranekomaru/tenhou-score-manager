@@ -63,3 +63,27 @@ test('buildGamesCsv: UTF-8 BOM・CRLF・RFC4180エスケープ・数式インジ
   // 危険メモは先頭シングルクォート＆RFC4180クォートで安全化
   assert.equal(lines[1].includes('"\'=CMD(""danger""), ""要復習"""'), true);
 });
+
+test('escapeCsvCell / buildGamesCsv: 先頭空白付き数式および不正date経由のCSV数式インジェクションを防御する', () => {
+  assert.equal(util.escapeCsvCell(' =SUM(1,2)', { guardFormula: true }), `"' =SUM(1,2)"`);
+  assert.equal(util.escapeCsvCell('\n=1+1', { guardFormula: true }), '"\'\n=1+1"');
+  assert.equal(util.escapeCsvCell(' 普通のメモ', { guardFormula: true }), ' 普通のメモ');
+
+  const csv = util.buildGamesCsv([
+    {
+      gameIndex: 1,
+      date: '=HYPERLINK("https://evil.example","click")',
+      rank: 1,
+      finalScore: 0,
+      rule: '東南',
+      room: '鳳凰卓',
+      startDan: '7段',
+      rating: 2000,
+    },
+  ]);
+  const dataLine = csv.slice(1).split('\r\n')[1];
+  assert.equal(
+    dataLine.startsWith('1,"\'=HYPERLINK(""https://evil.example"",""click"")",'),
+    true
+  );
+});

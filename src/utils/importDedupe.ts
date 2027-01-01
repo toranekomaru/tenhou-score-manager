@@ -18,6 +18,42 @@ export interface CandidateMatchInfo {
   existingGameIndex?: number;
 }
 
+const VALID_RECORD_DATE_REGEX =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+export function isValidRecordDate(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 40) return false;
+  const m = VALID_RECORD_DATE_REGEX.exec(trimmed);
+  if (!m) return false;
+
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (year < 1970 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const probe = new Date(year, month - 1, day);
+  if (
+    probe.getFullYear() !== year ||
+    probe.getMonth() !== month - 1 ||
+    probe.getDate() !== day
+  ) {
+    return false;
+  }
+  if (m[4] !== undefined && m[5] !== undefined) {
+    const hour = Number(m[4]);
+    const minute = Number(m[5]);
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return false;
+  }
+  if (m[6] !== undefined) {
+    const second = Number(m[6]);
+    if (second < 0 || second > 59) return false;
+  }
+  return true;
+}
+
 export function normalizeDateKey(raw: string): string {
   const normalized = raw.trim().replace(' ', 'T');
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/.exec(normalized);

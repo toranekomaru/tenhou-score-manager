@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { db } from '../db/db';
 import { Dan, Rank, Rule, Room } from '../types';
-import { rankPointTable } from '../utils/calculator';
-import { Send, CheckCircle2, RotateCcw, AlertTriangle } from 'lucide-react';
+import { isValidRoomForDan, resolveRoomForDan } from '../utils/calculator';
+import { Send, CheckCircle2, RotateCcw, Lock } from 'lucide-react';
 
 interface Props {
   latestRating?: number;
@@ -66,7 +66,11 @@ export default function GameFormCompact({ latestRating, currentDan }: Props) {
     localStorage.setItem(LAST_RULE_KEY, next);
   };
 
+  const canPhoenix = isValidRoomForDan('鳳凰卓', currentDan);
+  const effectiveRoom: Room = resolveRoomForDan(room, currentDan);
+
   const handleRoomChange = (next: Room) => {
+    if (!isValidRoomForDan(next, currentDan)) return;
     setRoom(next);
     localStorage.setItem(LAST_ROOM_KEY, next);
   };
@@ -88,19 +92,20 @@ export default function GameFormCompact({ latestRating, currentDan }: Props) {
   const previewDelta =
     latestRating !== undefined && isRatingValid ? parsedRating - Math.round(latestRating) : null;
 
-  const isPhoenixBelow7Dan =
-    room === '鳳凰卓' && !rankPointTable[room]?.[rule]?.[currentDan];
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isFormValid || rank === null) return;
-    const effectiveStartDan: Dan = isPhoenixBelow7Dan ? '7段' : currentDan;
+    const submitRoom = resolveRoomForDan(room, currentDan);
+    if (room !== submitRoom) {
+      setRoom(submitRoom);
+      localStorage.setItem(LAST_ROOM_KEY, submitRoom);
+    }
     await db.gameRecords.add({
       date,
       rank,
       rule,
-      room,
-      startDan: effectiveStartDan,
+      room: submitRoom,
+      startDan: currentDan,
       rating: parsedRating,
       finalScore: 0,
     });
@@ -113,7 +118,6 @@ export default function GameFormCompact({ latestRating, currentDan }: Props) {
   };
 
   return (
-    <div className="space-y-1.5">
     <form
       onSubmit={handleSubmit}
       className="flex flex-col lg:flex-row lg:items-center gap-2 w-full rounded-2xl p-2 bg-white/80 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/70 shadow-sm"
@@ -124,22 +128,35 @@ export default function GameFormCompact({ latestRating, currentDan }: Props) {
           {([
             { val: '鳳凰卓', label: '鳳凰' },
             { val: '特上卓', label: '特上' },
-          ] as { val: Room; label: string }[]).map((opt) => (
-            <button
-              key={opt.val}
-              type="button"
-              onClick={() => handleRoomChange(opt.val)}
-              className={`flex-1 lg:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
-                room === opt.val
-                  ? opt.val === '鳳凰卓'
-                    ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-purple-300 shadow-sm'
-                    : 'bg-white dark:bg-slate-700 text-teal-600 dark:text-teal-300 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
+          ] as { val: Room; label: string }[]).map((opt) => {
+            const isDisabled = opt.val === '鳳凰卓' && !canPhoenix;
+            const isSelected = effectiveRoom === opt.val;
+            return (
+              <button
+                key={opt.val}
+                type="button"
+                disabled={isDisabled}
+                onClick={() => handleRoomChange(opt.val)}
+                title={
+                  isDisabled
+                    ? '鳳凰卓は7段以上から選択できます（6段以下は参加できません）'
+                    : undefined
+                }
+                className={`flex-1 lg:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap inline-flex items-center justify-center gap-1 ${
+                  isSelected
+                    ? opt.val === '鳳凰卓'
+                      ? 'bg-white dark:bg-slate-700 text-purple-600 dark:text-purple-300 shadow-sm'
+                      : 'bg-white dark:bg-slate-700 text-teal-600 dark:text-teal-300 shadow-sm'
+                    : isDisabled
+                    ? 'text-slate-400/70 dark:text-slate-600 cursor-not-allowed'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {isDisabled && <Lock size={11} className="shrink-0 opacity-80" />}
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         <div className="inline-flex bg-slate-200/80 dark:bg-slate-800/80 p-0.5 rounded-xl border border-slate-300/60 dark:border-slate-700/60">
@@ -266,14 +283,5 @@ export default function GameFormCompact({ latestRating, currentDan }: Props) {
         )}
       </button>
     </form>
-    {isPhoenixBelow7Dan && (
-      <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50/90 dark:bg-amber-500/10 border border-amber-300/60 dark:border-amber-500/25 text-[11px] text-amber-800 dark:text-amber-300">
-        <AlertTriangle size={12} className="shrink-0" />
-        <span>
-          現在の計算段位が <strong>{currentDan}</strong> のため、鳳凰卓は 7段配点へフォールバックされます。鳳凰卓を手入力で始める場合は「初期設定」の段位を7段以上に設定してください。
-        </span>
-      </div>
-    )}
-    </div>
   );
 }

@@ -24,6 +24,10 @@ export interface CandleData {
   count: number;
   eastCount: number;
   southCount: number;
+  tokujoCount: number;
+  phoenixCount: number;
+  dominantDan: Dan;
+  dominantRoom: Room;
   ranks: [number, number, number, number];
   stableDan: string;
   avgRank: number;
@@ -36,6 +40,45 @@ export interface CandleData {
   hasDanReset: boolean;
   smaShort: number | null;
   smaLong: number | null;
+}
+
+export interface DanBackgroundBand {
+  dan: Dan;
+  room: Room;
+  startIndex: number;
+  endIndex: number;
+}
+
+/**
+ * 表示中のローソク足配列から、段位×卓（特上卓/鳳凰卓）が連続する背景帯区間を生成する
+ */
+export function buildDanBackgroundBands(
+  candles: readonly Pick<CandleData, 'dominantDan' | 'dominantRoom'>[]
+): DanBackgroundBand[] {
+  if (candles.length === 0) return [];
+  const bands: DanBackgroundBand[] = [];
+  let current: DanBackgroundBand = {
+    dan: candles[0].dominantDan,
+    room: candles[0].dominantRoom,
+    startIndex: 0,
+    endIndex: 0,
+  };
+  for (let i = 1; i < candles.length; i++) {
+    const c = candles[i];
+    if (c.dominantDan === current.dan && c.dominantRoom === current.room) {
+      current.endIndex = i;
+    } else {
+      bands.push(current);
+      current = {
+        dan: c.dominantDan,
+        room: c.dominantRoom,
+        startIndex: i,
+        endIndex: i,
+      };
+    }
+  }
+  bands.push(current);
+  return bands;
 }
 
 /**
@@ -225,7 +268,7 @@ export function buildCandlesticks(
   // 各対局終了時点の値と開始前の初期値を構築
   // 先頭対局がログ由来（startPoint/ratingBefore保持）なら初期設定を無視してログの開始値を始値にする
   const firstRec = filtered[0];
-  let initialValue = 0;
+  let initialValue: number;
   if (effectiveMetric === 'rating') {
     initialValue = isFiltered
       ? 0
@@ -336,6 +379,9 @@ export function buildCandlesticks(
     let totalRatingDelta = 0;
     let eastCount = 0;
     let southCount = 0;
+    let tokujoCount = 0;
+    let phoenixCount = 0;
+    const danRoomCounts = new Map<string, { dan: Dan; room: Room; count: number; lastOrder: number }>();
     const sdAcc = { sdNum: 0, sdDen: 0 };
     let promotions = 0;
     let demotions = 0;
@@ -348,7 +394,8 @@ export function buildCandlesticks(
     const closeDan: Dan =
       filtered[lastPos].danAfter ?? filtered[lastPos].startDan ?? openDan;
 
-    for (const pos of bucket.indices) {
+    for (let idxInBucket = 0; idxInBucket < bucket.indices.length; idxInBucket++) {
+      const pos = bucket.indices[idxInBucket];
       const v = valuesAfter[pos];
       if (v > high) high = v;
       if (v < low) low = v;
@@ -360,13 +407,42 @@ export function buildCandlesticks(
       if (r.rank >= 1 && r.rank <= 4) ranks[r.rank - 1] += 1;
       if (r.rule === '東風') eastCount += 1;
       else if (r.rule === '東南') southCount += 1;
+      if (r.room === '鳳凰卓') phoenixCount += 1;
+      else tokujoCount += 1;
       accumulateWeightedStableDan(sdAcc, r.room, r.rule, r.rank);
+
+      const gameDan: Dan =
+        r.startDan ?? (pos === 0 ? initialDan : (filtered[pos - 1].danAfter ?? openDan));
+      const drKey = `${r.room}::${gameDan}`;
+      const existingDr = danRoomCounts.get(drKey);
+      if (existingDr) {
+        existingDr.count += 1;
+        existingDr.lastOrder = idxInBucket;
+      } else {
+        danRoomCounts.set(drKey, { dan: gameDan, room: r.room, count: 1, lastOrder: idxInBucket });
+      }
 
       if (!isFiltered && r.danAfter) {
         const prevDan: Dan =
           pos === 0 ? initialDan : (filtered[pos - 1].danAfter ?? r.startDan ?? initialDan);
         if (isDanPromotion(prevDan, r.danAfter)) promotions += 1;
         else if (isDanDemotion(prevDan, r.danAfter)) demotions += 1;
+      }
+    }
+
+    let dominantDan: Dan = closeDan;
+    let dominantRoom: Room = filtered[lastPos].room;
+    let bestDrCount = -1;
+    let bestDrOrder = -1;
+    for (const entry of danRoomCounts.values()) {
+      if (
+        entry.count > bestDrCount ||
+        (entry.count === bestDrCount && entry.lastOrder > bestDrOrder)
+      ) {
+        bestDrCount = entry.count;
+        bestDrOrder = entry.lastOrder;
+        dominantDan = entry.dan;
+        dominantRoom = entry.room;
       }
     }
 
@@ -393,6 +469,10 @@ export function buildCandlesticks(
       count,
       eastCount,
       southCount,
+      tokujoCount,
+      phoenixCount,
+      dominantDan,
+      dominantRoom,
       ranks,
       stableDan: formatStableDan(sdAcc.sdNum, sdAcc.sdDen),
       avgRank: count > 0 ? totalRank / count : 0,

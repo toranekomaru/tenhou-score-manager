@@ -72,3 +72,64 @@ test('buildBackupSnapshot / parseBackupJson / restoreBackupData: 完全復元と
   assert.equal(r2.addedRecords, 0);
   assert.equal(r2.skippedDuplicateRecords, 1);
 });
+
+test('sanitizeGameRecord / parseBackupJson: 不正日時・禁止プレイヤー名・文字数/件数上限を防御する', () => {
+  // 数式文字列や実在しない日付は拒否
+  assert.equal(
+    backup.sanitizeGameRecord({
+      date: '=HYPERLINK("https://evil.example")',
+      rank: 1,
+      rule: '東南',
+      room: '鳳凰卓',
+      rating: 2000,
+    }),
+    null
+  );
+  assert.equal(
+    backup.sanitizeGameRecord({
+      date: '2026-02-30T10:00',
+      rank: 1,
+      rule: '東南',
+      room: '鳳凰卓',
+      rating: 2000,
+    }),
+    null
+  );
+
+  // メモとlogIdの制御文字除去＆上限クランプ
+  const sanitized = backup.sanitizeGameRecord({
+    date: '2026-12-19T22:00',
+    rank: 2,
+    rule: '東南',
+    room: '鳳凰卓',
+    rating: 2000,
+    logId: 'abc\x00\x07def' + 'x'.repeat(200),
+    memo: 'hello\0world' + 'あ'.repeat(2500),
+  });
+  assert.ok(sanitized);
+  assert.equal(sanitized.logId.length, 128);
+  assert.equal(sanitized.logId.startsWith('abcdef'), true);
+  assert.equal(sanitized.memo.length, 2000);
+  assert.equal(sanitized.memo.includes('\0'), false);
+
+  // 禁止プレイヤーキー(__proto__)はpreferencesから除外
+  const parsed = backup.parseBackupJson(
+    JSON.stringify({
+      format: backup.BACKUP_FORMAT,
+      schemaVersion: 1,
+      gameRecords: [],
+      preferences: { syncPlayer: '__proto__' },
+    })
+  );
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.data.preferences.syncPlayer, undefined);
+
+  // レコード件数上限超過を拒否
+  const tooMany = {
+    format: backup.BACKUP_FORMAT,
+    schemaVersion: 1,
+    gameRecords: new Array(backup.MAX_BACKUP_RECORD_COUNT + 1).fill(null),
+  };
+  const tooManyRes = backup.parseBackupJson(JSON.stringify(tooMany));
+  assert.equal(tooManyRes.ok, false);
+});

@@ -50,6 +50,20 @@ export const danConfig: Record<string, { initial: number; promotion: number }> =
 export const danOrder: Dan[] = ["4段","5段","6段","7段","8段","9段","10段"];
 
 /**
+ * 指定した段位で参加可能な卓かどうかを判定する（鳳凰卓は7段以上のみ参加可能）
+ */
+export function isValidRoomForDan(room: Room, dan: Dan): boolean {
+  return Boolean(rankPointTable[room]?.['東南']?.[dan]);
+}
+
+/**
+ * 指定した段位で選択できない卓（例: 6段以下の鳳凰卓）を参加可能な卓へ補正する
+ */
+export function resolveRoomForDan(room: Room, dan: Dan): Room {
+  return isValidRoomForDan(room, dan) ? room : '特上卓';
+}
+
+/**
  * 対局レコードを日時昇順・同一日時は id 昇順で安定ソートする
  */
 export function sortRecordsChronologically(records: GameRecord[]): GameRecord[] {

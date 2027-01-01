@@ -23,6 +23,7 @@ import {
   DEFAULT_FUZZY_MINUTES,
   DuplicateStatus,
   CandidateMatchInfo,
+  isValidRecordDate,
   normalizeDateKey,
   makeSkipKey,
   loadSkippedKeys,
@@ -34,9 +35,9 @@ import {
   classifyDuplicate,
 } from '../utils/importDedupe';
 import {
-  KANJI_DAN_MAP,
   RatingSource,
   parseNodocchiText,
+  resolveKanjiDan,
 } from '../utils/nodocchiParser';
 
 type ImportMode = 'text' | 'auto' | 'json';
@@ -83,6 +84,27 @@ interface SyncApiResponse {
 const PLAYER_STORAGE_KEY = 'tenhou_sync_player';
 const FUZZY_WINDOW_STORAGE_KEY = 'tenhou_import_fuzzy_minutes';
 const NODOCCHI_URL = 'https://nodocchi.moe/tenhoulog';
+const MAX_IMPORT_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_IMPORT_RECORD_COUNT = 100_000;
+const MAX_LOG_ID_LENGTH = 128;
+const FORBIDDEN_PLAYER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function hasControlChars(str: string): boolean {
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function stripControlChars(str: string): string {
+  let out = '';
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) out += str[i];
+  }
+  return out;
+}
 
 const RANK_BADGE: Record<number, string> = {
   1: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
@@ -180,19 +202,20 @@ export default function LogImport() {
       const roomVal = g.room === '特上卓' || g.room === '鳳凰卓' ? (g.room as Room) : null;
       const ruleVal = g.rule === '東風' || g.rule === '東南' ? (g.rule as Rule) : null;
 
-      if (!dateRaw || !roomVal || !ruleVal || !(rankNum >= 1 && rankNum <= 4)) {
+      if (!isValidRecordDate(dateRaw) || !roomVal || !ruleVal || !(rankNum >= 1 && rankNum <= 4)) {
         skippedInvalid++;
         return;
       }
 
       const rank = rankNum as Rank;
-      const logId = typeof g.logId === 'string' && g.logId.trim() ? g.logId.trim() : undefined;
+      const cleanedLogId =
+        typeof g.logId === 'string'
+          ? stripControlChars(g.logId).trim().slice(0, MAX_LOG_ID_LENGTH)
+          : '';
+      const logId = cleanedLogId || undefined;
       const dateKey = normalizeDateKey(dateRaw);
 
-      const startDan: Dan =
-        typeof g.startDan === 'string' && KANJI_DAN_MAP[g.startDan]
-          ? KANJI_DAN_MAP[g.startDan]
-          : latestDan;
+      const startDan: Dan = resolveKanjiDan(g.startDan) ?? latestDan;
       const startPoint =
         typeof g.startPoint === 'number' && Number.isFinite(g.startPoint)
           ? g.startPoint
@@ -289,6 +312,10 @@ export default function LogImport() {
       setErrorMsg('天鳳のプレイヤー名を入力してください。');
       return;
     }
+    if (trimmed.length > 32 || FORBIDDEN_PLAYER_KEYS.has(trimmed) || hasControlChars(trimmed)) {
+      setErrorMsg('プレイヤー名を正しく入力してください（1〜32文字、不正な文字列不可）。');
+      return;
+    }
 
     localStorage.setItem(PLAYER_STORAGE_KEY, trimmed);
     setSyncing(true);
@@ -359,6 +386,12 @@ export default function LogImport() {
     setSuccessMsg('');
     setSourceName(fileName);
 
+    if (text.length > MAX_IMPORT_FILE_BYTES) {
+      setErrorMsg('JSONファイルのサイズが大きすぎます（上限 20MB）。');
+      setParsedGames([]);
+      return;
+    }
+
     let json: unknown;
     try {
       json = JSON.parse(text);
@@ -380,6 +413,12 @@ export default function LogImport() {
       return;
     }
 
+    if (rawGames.length > MAX_IMPORT_RECORD_COUNT) {
+      setErrorMsg(`対局データの件数が上限（${MAX_IMPORT_RECORD_COUNT.toLocaleString()}件）を超えています。`);
+      setParsedGames([]);
+      return;
+    }
+
     const { tempParsed, skippedInvalid } = await buildParsedFromObjects(rawGames);
     if (tempParsed.length === 0) {
       setErrorMsg('取り込み可能な対局データがありませんでした。');
@@ -395,6 +434,11 @@ export default function LogImport() {
 
   const handleFileChange = async (file: File | undefined) => {
     if (!file) return;
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      setErrorMsg('JSONファイルのサイズが大きすぎます（上限 20MB）。');
+      setParsedGames([]);
+      return;
+    }
     const text = await file.text();
     await parseJsonContent(text, file.name);
   };

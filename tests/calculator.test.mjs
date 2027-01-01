@@ -70,3 +70,18 @@ test('accumulateWeightedStableDan / calcMixedStableDan: 東風1.0・東南1.5の
     2
   );
 });
+
+test('isValidRoomForDan / resolveRoomForDan: 6段以下は鳳凰卓不可で特上卓へ補正、7段以上は鳳凰卓可', () => {
+  for (const dan of ['4段', '5段', '6段']) {
+    assert.equal(calc.isValidRoomForDan('鳳凰卓', dan), false);
+    assert.equal(calc.isValidRoomForDan('特上卓', dan), true);
+    assert.equal(calc.resolveRoomForDan('鳳凰卓', dan), '特上卓');
+    assert.equal(calc.resolveRoomForDan('特上卓', dan), '特上卓');
+  }
+  for (const dan of ['7段', '8段', '9段', '10段']) {
+    assert.equal(calc.isValidRoomForDan('鳳凰卓', dan), true);
+    assert.equal(calc.isValidRoomForDan('特上卓', dan), true);
+    assert.equal(calc.resolveRoomForDan('鳳凰卓', dan), '鳳凰卓');
+    assert.equal(calc.resolveRoomForDan('特上卓', dan), '特上卓');
+  }
+});

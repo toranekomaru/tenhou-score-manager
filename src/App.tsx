@@ -57,7 +57,11 @@ function App() {
 
   useEffect(() => {
     const root = document.documentElement;
-    isDark ? root.classList.add('dark') : root.classList.remove('dark');
+    if (isDark) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
     localStorage.setItem('theme', isDark ? 'dark' : 'light');
   }, [isDark]);
 

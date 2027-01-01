@@ -56,6 +56,7 @@ export function loadTsModule(filePath, options = {}) {
           return loadTsModule(path.join(target, 'index.ts'), { cache, mocks });
         }
       }
+      if (Object.prototype.hasOwnProperty.call(mocks, spec)) return mocks[spec];
       return require(spec);
     },
     mod,

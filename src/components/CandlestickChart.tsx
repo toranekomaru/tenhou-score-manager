@@ -16,12 +16,15 @@ import {
   ChevronsRight,
   Info,
   ArrowUpDown,
+  Layers,
   Minimize2,
   X,
 } from 'lucide-react';
-import { GameRecord, Settings } from '../types';
+import { Dan, GameRecord, Room, Settings } from '../types';
+import { danOrder } from '../utils/calculator';
 import {
   buildCandlesticks,
+  buildDanBackgroundBands,
   computePinchVisibleCount,
   CandlestickMetric,
   CandlestickTimeframe,
@@ -47,6 +50,8 @@ const MIN_VISIBLE_CANDLES = 6;
 const RIGHT_AXIS_WIDTH = 66;
 const LEFT_PADDING = 12;
 const TOP_PADDING = 18;
+const DAN_HEADER_TOP = 6;
+const DAN_HEADER_HEIGHT = 18;
 const BOTTOM_AXIS_HEIGHT = 28;
 const PANE_GAP = 14;
 const PRICE_HEIGHT = 320;
@@ -54,6 +59,125 @@ const VOLUME_HEIGHT = 76;
 
 const SMA_SHORT_PERIOD = 5;
 const SMA_LONG_PERIOD = 20;
+
+interface DanBgStyle {
+  bandFillClass: string;
+  headerFillClass: string;
+  labelFillClass: string;
+  accentHex: string;
+  badgeClass: string;
+}
+
+// 特上卓: 寒色系（スレート・スカイ・ティール・ブルー・シアン）
+// 鳳凰卓: 紫〜紅紫〜炎橙〜黄金のロイヤル・暖色系
+const DAN_BG_THEME: Record<Room, Record<Dan, DanBgStyle>> = {
+  特上卓: {
+    '4段': {
+      bandFillClass: 'fill-slate-400/12 dark:fill-slate-400/12',
+      headerFillClass: 'fill-slate-400/20 dark:fill-slate-500/22',
+      labelFillClass: 'fill-slate-600 dark:fill-slate-300',
+      accentHex: '#64748b',
+      badgeClass: 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-400/40',
+    },
+    '5段': {
+      bandFillClass: 'fill-sky-500/10 dark:fill-sky-400/12',
+      headerFillClass: 'fill-sky-500/18 dark:fill-sky-400/20',
+      labelFillClass: 'fill-sky-700 dark:fill-sky-300',
+      accentHex: '#0ea5e9',
+      badgeClass: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-400/40',
+    },
+    '6段': {
+      bandFillClass: 'fill-teal-500/11 dark:fill-teal-400/13',
+      headerFillClass: 'fill-teal-500/20 dark:fill-teal-400/22',
+      labelFillClass: 'fill-teal-700 dark:fill-teal-300',
+      accentHex: '#14b8a6',
+      badgeClass: 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-400/40',
+    },
+    '7段': {
+      bandFillClass: 'fill-blue-500/11 dark:fill-blue-400/14',
+      headerFillClass: 'fill-blue-500/20 dark:fill-blue-400/22',
+      labelFillClass: 'fill-blue-700 dark:fill-blue-300',
+      accentHex: '#2563eb',
+      badgeClass: 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-400/40',
+    },
+    '8段': {
+      bandFillClass: 'fill-cyan-600/12 dark:fill-cyan-400/15',
+      headerFillClass: 'fill-cyan-600/22 dark:fill-cyan-400/24',
+      labelFillClass: 'fill-cyan-800 dark:fill-cyan-300',
+      accentHex: '#0891b2',
+      badgeClass: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-400/40',
+    },
+    '9段': {
+      bandFillClass: 'fill-blue-600/14 dark:fill-blue-500/16',
+      headerFillClass: 'fill-blue-600/24 dark:fill-blue-500/26',
+      labelFillClass: 'fill-blue-800 dark:fill-blue-200',
+      accentHex: '#1d4ed8',
+      badgeClass: 'bg-blue-600/15 text-blue-800 dark:text-blue-200 border-blue-500/40',
+    },
+    '10段': {
+      bandFillClass: 'fill-teal-600/14 dark:fill-teal-500/16',
+      headerFillClass: 'fill-teal-600/24 dark:fill-teal-500/26',
+      labelFillClass: 'fill-teal-800 dark:fill-teal-200',
+      accentHex: '#0f766e',
+      badgeClass: 'bg-teal-600/15 text-teal-800 dark:text-teal-200 border-teal-500/40',
+    },
+  },
+  鳳凰卓: {
+    '4段': {
+      bandFillClass: 'fill-violet-500/10 dark:fill-violet-400/12',
+      headerFillClass: 'fill-violet-500/18 dark:fill-violet-400/20',
+      labelFillClass: 'fill-violet-700 dark:fill-violet-300',
+      accentHex: '#7c3aed',
+      badgeClass: 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-400/40',
+    },
+    '5段': {
+      bandFillClass: 'fill-violet-500/11 dark:fill-violet-400/13',
+      headerFillClass: 'fill-violet-500/19 dark:fill-violet-400/21',
+      labelFillClass: 'fill-violet-700 dark:fill-violet-300',
+      accentHex: '#8b5cf6',
+      badgeClass: 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-400/40',
+    },
+    '6段': {
+      bandFillClass: 'fill-purple-500/10 dark:fill-purple-400/12',
+      headerFillClass: 'fill-purple-500/18 dark:fill-purple-400/20',
+      labelFillClass: 'fill-purple-700 dark:fill-purple-300',
+      accentHex: '#a855f7',
+      badgeClass: 'bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-400/40',
+    },
+    '7段': {
+      bandFillClass: 'fill-purple-500/10 dark:fill-purple-400/13',
+      headerFillClass: 'fill-purple-500/18 dark:fill-purple-400/22',
+      labelFillClass: 'fill-purple-700 dark:fill-purple-300',
+      accentHex: '#9333ea',
+      badgeClass: 'bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-400/40',
+    },
+    '8段': {
+      bandFillClass: 'fill-fuchsia-500/10 dark:fill-fuchsia-400/13',
+      headerFillClass: 'fill-fuchsia-500/18 dark:fill-fuchsia-400/22',
+      labelFillClass: 'fill-fuchsia-700 dark:fill-fuchsia-300',
+      accentHex: '#c026d3',
+      badgeClass: 'bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300 border-fuchsia-400/40',
+    },
+    '9段': {
+      bandFillClass: 'fill-orange-500/10 dark:fill-orange-400/13',
+      headerFillClass: 'fill-orange-500/18 dark:fill-orange-400/22',
+      labelFillClass: 'fill-orange-700 dark:fill-orange-300',
+      accentHex: '#ea580c',
+      badgeClass: 'bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-400/40',
+    },
+    '10段': {
+      bandFillClass: 'fill-amber-400/14 dark:fill-amber-400/15',
+      headerFillClass: 'fill-amber-400/24 dark:fill-amber-400/25',
+      labelFillClass: 'fill-amber-800 dark:fill-amber-300',
+      accentHex: '#d97706',
+      badgeClass: 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-400/40',
+    },
+  },
+};
+
+function getDanBgStyle(room: Room, dan: Dan): DanBgStyle {
+  return DAN_BG_THEME[room]?.[dan] ?? DAN_BG_THEME['特上卓']['4段'];
+}
 
 function formatVal(val: number, metric: CandlestickMetric, isRelative: boolean): string {
   const rounded = Math.round(val);
@@ -77,7 +201,7 @@ function computeNiceTicks(minVal: number, maxVal: number, targetCount: number): 
   const rawStep = span / Math.max(1, targetCount - 1);
   const magnitude = Math.pow(10, Math.floor(Math.log10(rawStep)));
   const normalized = rawStep / magnitude;
-  let niceNormalized = 1;
+  let niceNormalized: number;
   if (normalized <= 1) niceNormalized = 1;
   else if (normalized <= 2) niceNormalized = 2;
   else if (normalized <= 2.5) niceNormalized = 2.5;
@@ -102,6 +226,7 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
   const [showSMA, setShowSMA] = useState<boolean>(true);
   const [showVolume, setShowVolume] = useState<boolean>(true);
   const [showDanMarkers, setShowDanMarkers] = useState<boolean>(true);
+  const [showDanBg, setShowDanBg] = useState<boolean>(true);
   const [showHighLow, setShowHighLow] = useState<boolean>(true);
   const [compactSummary, setCompactSummary] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false
@@ -218,11 +343,31 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
     [candles, startIndex, endIndex]
   );
 
+  const danBands = useMemo(
+    () => (showDanBg ? buildDanBackgroundBands(visibleCandles) : []),
+    [showDanBg, visibleCandles]
+  );
+
+  const danLegendGroups = useMemo(() => {
+    const tokujoSet = new Set<Dan>();
+    const phoenixSet = new Set<Dan>();
+    for (const band of danBands) {
+      if (band.room === '鳳凰卓') phoenixSet.add(band.dan);
+      else tokujoSet.add(band.dan);
+    }
+    const sortByDanOrder = (set: Set<Dan>) =>
+      Array.from(set).sort((a, b) => danOrder.indexOf(a) - danOrder.indexOf(b));
+    return {
+      tokujo: sortByDanOrder(tokujoSet),
+      phoenix: sortByDanOrder(phoenixSet),
+    };
+  }, [danBands]);
+
   const chartWidth = Math.max(320, containerWidth);
   const plotWidth = Math.max(120, chartWidth - LEFT_PADDING - RIGHT_AXIS_WIDTH);
   const volumePaneHeight = showVolume ? VOLUME_HEIGHT : 0;
   const totalGap = showVolume ? PANE_GAP : 0;
-  const priceTop = TOP_PADDING;
+  const priceTop = showDanBg ? DAN_HEADER_TOP + DAN_HEADER_HEIGHT : TOP_PADDING;
   const priceBottom = priceTop + PRICE_HEIGHT;
   const volumeTop = priceBottom + totalGap;
   const volumeBottom = volumeTop + volumePaneHeight;
@@ -809,6 +954,18 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
               <ArrowUpDown size={13} />
               <span>高値/安値</span>
             </button>
+            <button
+              onClick={() => setShowDanBg((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-all ${
+                showDanBg
+                  ? 'border-purple-400/60 bg-purple-500/10 text-purple-700 dark:text-purple-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+              }`}
+              title="段位・卓（特上卓／鳳凰卓）ごとの背景色表示を切り替え"
+            >
+              <Layers size={13} />
+              <span>段位背景</span>
+            </button>
             {!isFiltered && (
               <button
                 onClick={() => setShowDanMarkers((v) => !v)}
@@ -1033,6 +1190,27 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
                   <span className="font-extrabold text-slate-800 dark:text-slate-100">
                     {activeCandle.fullLabel}
                   </span>
+                  {(() => {
+                    const style = getDanBgStyle(activeCandle.dominantRoom, activeCandle.dominantDan);
+                    return (
+                      <span
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px] font-bold ${style.badgeClass}`}
+                        title={
+                          activeCandle.tokujoCount > 0 && activeCandle.phoenixCount > 0
+                            ? `特上 ${activeCandle.tokujoCount}戦 / 鳳凰 ${activeCandle.phoenixCount}戦`
+                            : `${activeCandle.dominantRoom} ${activeCandle.dominantDan}`
+                        }
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full inline-block"
+                          style={{ backgroundColor: style.accentHex }}
+                        />
+                        <span>
+                          {activeCandle.dominantRoom === '鳳凰卓' ? '鳳凰' : '特上'} {activeCandle.dominantDan}
+                        </span>
+                      </span>
+                    );
+                  })()}
                   <span className="inline-flex items-center gap-1 tabular-nums">
                     <span className="text-slate-500 dark:text-slate-400">O</span>
                     <span className="font-bold text-slate-700 dark:text-slate-200">
@@ -1139,7 +1317,141 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
                   <clipPath id="candle-plot-clip">
                     <rect x={LEFT_PADDING} y={priceTop} width={plotWidth} height={PRICE_HEIGHT} />
                   </clipPath>
+                  <clipPath id="dan-header-clip">
+                    <rect x={LEFT_PADDING} y={DAN_HEADER_TOP} width={plotWidth} height={DAN_HEADER_HEIGHT} rx={4} />
+                  </clipPath>
                 </defs>
+
+                {/* 段位×卓ごとの背景帯（最背面レイヤー） */}
+                {showDanBg && danBands.length > 0 && (
+                  <g style={{ pointerEvents: 'none' }}>
+                    {danBands.map((band, bandIdx) => {
+                      const x = LEFT_PADDING + band.startIndex * slotWidth;
+                      const w = (band.endIndex - band.startIndex + 1) * slotWidth;
+                      const style = getDanBgStyle(band.room, band.dan);
+                      return (
+                        <g key={`dan-bg-${band.room}-${band.dan}-${band.startIndex}`}>
+                          {/* メインチャート背景 */}
+                          <rect
+                            x={x}
+                            y={priceTop}
+                            width={w}
+                            height={PRICE_HEIGHT}
+                            className={style.bandFillClass}
+                          />
+                          {/* 対局数（出来高）サブペイン背景 */}
+                          {showVolume && (
+                            <rect
+                              x={x}
+                              y={volumeTop}
+                              width={w}
+                              height={volumePaneHeight}
+                              className={style.bandFillClass}
+                            />
+                          )}
+                          {/* 段位・卓の切り替わり境界線 */}
+                          {bandIdx > 0 && (
+                            <>
+                              <line
+                                x1={x}
+                                y1={priceTop}
+                                x2={x}
+                                y2={priceBottom}
+                                stroke={style.accentHex}
+                                strokeOpacity={0.42}
+                                strokeWidth={1}
+                                strokeDasharray="3 3"
+                              />
+                              {showVolume && (
+                                <line
+                                  x1={x}
+                                  y1={volumeTop}
+                                  x2={x}
+                                  y2={volumeBottom}
+                                  stroke={style.accentHex}
+                                  strokeOpacity={0.35}
+                                  strokeWidth={1}
+                                  strokeDasharray="3 3"
+                                />
+                              )}
+                            </>
+                          )}
+                        </g>
+                      );
+                    })}
+
+                    {/* 上部段位ヘッダーストリップ */}
+                    <g clipPath="url(#dan-header-clip)">
+                      {danBands.map((band, bandIdx) => {
+                        const x = LEFT_PADDING + band.startIndex * slotWidth;
+                        const w = (band.endIndex - band.startIndex + 1) * slotWidth;
+                        const style = getDanBgStyle(band.room, band.dan);
+                        const roomFull = band.room === '鳳凰卓' ? '鳳凰' : '特上';
+                        const roomShort = band.room === '鳳凰卓' ? '鳳' : '特';
+                        const labelText =
+                          w >= 62
+                            ? `${roomFull} ${band.dan}`
+                            : w >= 44
+                            ? `${roomShort}${band.dan}`
+                            : w >= 28
+                            ? band.dan
+                            : null;
+                        return (
+                          <g key={`dan-hdr-${band.room}-${band.dan}-${band.startIndex}`}>
+                            <rect
+                              x={x}
+                              y={DAN_HEADER_TOP}
+                              width={w}
+                              height={DAN_HEADER_HEIGHT}
+                              className={style.headerFillClass}
+                            />
+                            <rect
+                              x={x}
+                              y={DAN_HEADER_TOP}
+                              width={w}
+                              height={2.5}
+                              fill={style.accentHex}
+                              fillOpacity={0.85}
+                            />
+                            {bandIdx > 0 && (
+                              <line
+                                x1={x}
+                                y1={DAN_HEADER_TOP}
+                                x2={x}
+                                y2={priceTop}
+                                stroke={style.accentHex}
+                                strokeOpacity={0.5}
+                                strokeWidth={1}
+                              />
+                            )}
+                            {labelText && (
+                              <text
+                                x={x + w / 2}
+                                y={DAN_HEADER_TOP + 13.5}
+                                textAnchor="middle"
+                                fontSize={9.5}
+                                fontWeight={700}
+                                className={style.labelFillClass}
+                              >
+                                {labelText}
+                              </text>
+                            )}
+                          </g>
+                        );
+                      })}
+                    </g>
+
+                    {/* ヘッダー下端の仕切り線 */}
+                    <line
+                      x1={LEFT_PADDING}
+                      y1={priceTop}
+                      x2={LEFT_PADDING + plotWidth}
+                      y2={priceTop}
+                      className="stroke-slate-200/80 dark:stroke-slate-800/80"
+                      strokeWidth={1}
+                    />
+                  </g>
+                )}
 
                 {/* 水平グリッド & 右Y軸ラベル */}
                 {priceTicks.map((tick) => {
@@ -1721,6 +2033,50 @@ const CandlestickChart = React.memo(function CandlestickChart({ records, setting
               <span className="hidden sm:inline">ホイールで拡大縮小 ・ ドラッグで左右スクロール</span>
               <span className="sm:hidden text-[10.5px]">スワイプ移動 ・ ピンチ拡大縮小 ・ タップで詳細</span>
             </div>
+            {showDanBg && (danLegendGroups.tokujo.length > 0 || danLegendGroups.phoenix.length > 0) && (
+              <div className="px-4 py-1.5 border-t border-slate-200/60 dark:border-slate-800/80 bg-slate-50/40 dark:bg-slate-900/40 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                {danLegendGroups.tokujo.length > 0 && (
+                  <div className="inline-flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-teal-700 dark:text-teal-300 text-[10.5px]">特上卓</span>
+                    {danLegendGroups.tokujo.map((dan) => {
+                      const style = getDanBgStyle('特上卓', dan);
+                      return (
+                        <span key={`legend-tokujo-${dan}`} className="inline-flex items-center gap-1">
+                          <span
+                            className="w-2.5 h-2.5 rounded-sm inline-block border"
+                            style={{
+                              backgroundColor: `${style.accentHex}33`,
+                              borderColor: style.accentHex,
+                            }}
+                          />
+                          <span>{dan}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+                {danLegendGroups.phoenix.length > 0 && (
+                  <div className="inline-flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-purple-700 dark:text-purple-300 text-[10.5px]">鳳凰卓</span>
+                    {danLegendGroups.phoenix.map((dan) => {
+                      const style = getDanBgStyle('鳳凰卓', dan);
+                      return (
+                        <span key={`legend-phoenix-${dan}`} className="inline-flex items-center gap-1">
+                          <span
+                            className="w-2.5 h-2.5 rounded-sm inline-block border"
+                            style={{
+                              backgroundColor: `${style.accentHex}33`,
+                              borderColor: style.accentHex,
+                            }}
+                          />
+                          <span>{dan}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* ===== OHLC & 詳細集計テーブル（期間別・対戦数別集計を統合） ===== */}

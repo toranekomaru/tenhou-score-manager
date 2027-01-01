@@ -118,7 +118,7 @@ export function escapeCsvCell(
 ): string {
   if (value === null || value === undefined) return '';
   let str = String(value);
-  if (options?.guardFormula && /^[=+\-@\t\r]/.test(str)) {
+  if (options?.guardFormula && /^(?:[\s\t\r\n]*[=+\-@]|[\t\r])/.test(str)) {
     str = `'${str}`;
   }
   if (/[",\r\n]/.test(str)) {
@@ -161,7 +161,7 @@ export function buildGamesCsv(records: GameRecord[]): string {
 
     const row = [
       escapeCsvCell(r.gameIndex ?? i + 1),
-      escapeCsvCell(formattedDateTime),
+      escapeCsvCell(formattedDateTime, { guardFormula: true }),
       escapeCsvCell(ymd),
       escapeCsvCell(hm),
       escapeCsvCell(r.room),

@@ -34,3 +34,12 @@ test('parseNodocchiText: 三麻除外・連続局実測R補完・昇段またぎ
   assert.equal(res.rows[3].ratingAfter, 2054);
   assert.equal(res.rows[3].ratingSource, 'estimated_from_before');
 });
+
+test('resolveKanjiDan: 正規の段位のみ解決しObject.prototypeキーを拒否する', () => {
+  assert.equal(parser.resolveKanjiDan('七段'), '7段');
+  assert.equal(parser.resolveKanjiDan('10段'), '10段');
+  assert.equal(parser.resolveKanjiDan('toString'), null);
+  assert.equal(parser.resolveKanjiDan('constructor'), null);
+  assert.equal(parser.resolveKanjiDan('__proto__'), null);
+  assert.equal(parser.resolveKanjiDan(null), null);
+});

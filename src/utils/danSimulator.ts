@@ -7,8 +7,12 @@ import {
   computeStableDan,
   danConfig,
   danOrder,
+  isValidRoomForDan,
   rankPointTable,
+  resolveRoomForDan,
 } from './calculator';
+
+export { isValidRoomForDan, resolveRoomForDan };
 
 export type SimBasis = 'all' | 'recent100' | 'recent300' | 'recent500' | 'custom';
 export type SimScope = 'matched' | 'allTables';
@@ -172,10 +176,6 @@ export function getPrevDanSafe(dan: Dan): Dan | null {
 export function getAvailableRoomsForDan(dan: Dan): Room[] {
   const idx = danOrder.indexOf(dan);
   return idx >= danOrder.indexOf('7段') ? ['鳳凰卓', '特上卓'] : ['特上卓'];
-}
-
-export function isValidRoomForDan(room: Room, dan: Dan): boolean {
-  return Boolean(rankPointTable[room]?.['東南']?.[dan]);
 }
 
 export function getRankDeltas(room: Room, rule: Rule, dan: Dan): [number, number, number, number] | null {
